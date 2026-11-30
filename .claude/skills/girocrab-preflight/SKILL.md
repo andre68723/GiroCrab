@@ -29,6 +29,7 @@ Run only the checks matching your touched paths before committing or pushing:
      - `bash scripts/lint-vault-access.sh && bash scripts/lint-fonts.sh && bash scripts/lint-report-dialogs.sh`
      - If `Localizable.xcstrings` changed: `python3 scripts/xcstrings.py check`
      - `cd GiroCrabApp && swift test -q --filter <TouchedSuite>` (mark `UserDefaults.standard` tests with `// test: serial-defaults`)
+     - If `RootView.swift`, `SidebarView.swift` or the iOS/iPadOS navigation (tabs, split view, toolbar menus) changed: `scripts/ui-nav-check.sh iphone` (and `ipad`); not part of `swift test` or CI (see CLAUDE.md › Tests)
    - **`GiroCrabLinux/**`:**
      - `python3 -I GiroCrabLinux/scripts/i18n-report.py` (must report 0 missing English strings in `en-linux.json`)
      - `cargo fmt --manifest-path GiroCrabLinux/Cargo.toml -- --check`

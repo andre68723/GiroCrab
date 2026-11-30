@@ -98,6 +98,17 @@ Internal code identifiers (module, function, test and file names) are exempt; `s
   A test that is also green without the fix proves nothing; rewrite it. Test through an interface that already existed:
   a test that only compiles with the fix is weak proof and not enough on its own. Untestable fix:
   `Fix-Proof: skip – <reason>` in the PR body (editing the body re-runs the check).
+- **iOS/iPadOS navigation & simulator** (XCUITests in `GiroCrabApp/Xcode/UITests/`, not part of `swift test` and not in CI):
+  - Run `scripts/ui-nav-check.sh [iphone|ipad|both] [NavigationTests/<test>]` after every change to the iOS/iPadOS root structure
+    (`RootView.swift`: tab bar, split view, sidebar, detail sheet; `SidebarView.swift`; toolbar menus). It checks that every main
+    view and the sidebar open, the settings menu is reachable and the booking list scrolls. iPhone ~7 min; needs the iOS
+    simulator slice (`./build-xcframework.sh`, not `--no-sim`). A new tab or page gets a test in `NavigationTests.swift`
+    (helpers in `NavigationSupport.swift`).
+  - Reach a page in the simulator without tapping (`simctl` cannot tap, a headless simulator has no window): launch with
+    `--demo-seed --view <alle|vermoegen|vermoegen-cash|belege|geplant|neu|lastschriften|abos|alltag|sparplaene>`; also
+    `--pick <merchant>`, `--demo-sheet`, `--demo-filter`, `--select <account>` (`LaunchOptions.swift`, `AppModel.swift`
+    `initialView`). Anything else: write an XCUITest.
+  - iPhone/iPad screenshots (before/after for PRs): recipe in `docs/ui-audit.md` › iPhone (separate bundle id, announcements off).
 - Rust: `cargo test -q -p girocrab-core --lib <module>` for one module; whole `--lib` run ~10 s. It stays
   that fast only because unit tests skip `cipher_memory_security` (`cfg!(test)` in `Vault::apply_key`) and
   `.cargo/config.toml` builds SQLite with `SQLITE_DEFAULT_MEMSTATUS=0`: both make parallel test threads
