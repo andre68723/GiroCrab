@@ -260,6 +260,13 @@ impl Bank {
         self.v.list_security_transactions(self.id(depot)).unwrap()
     }
 
+    /// The document of each activity of `depot`, in the order of `activities`.
+    fn sources(&self, depot: &str) -> Vec<Option<i64>> {
+        let found = self.v.security_activity_documents(self.id(depot)).unwrap();
+        let list = self.activities(depot);
+        list.iter().map(|t| found.get(&t.id).copied()).collect()
+    }
+
     fn approve(&self, depot: &str, documents: &[i64]) -> usize {
         self.approved(depot, documents).len()
     }
@@ -803,4 +810,72 @@ fn taking_back_an_approval_leaves_what_another_device_approved_meanwhile() {
     let left = a.activities(DEPOT);
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].external_id, "beleg:dkb:1/1.00");
+}
+
+#[test]
+fn an_approved_activity_leads_to_its_document_while_that_is_stored() {
+    let b = dkb();
+    b.fetch(&[RemoteTransaction {
+        account_ref: "giro".into(),
+        external_id: "b1".into(),
+        booking_date: "2026-10-07".into(),
+        value_date: "2026-10-07".into(),
+        amount_cents: -1_001_81,
+        currency: "EUR".into(),
+        purpose: "Wertpapierkauf".into(),
+        ..Default::default()
+    }]);
+    // both depots use the number, and the document of one is filed at no account
+    let own = b.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    let other = b.file(None, &purchase(OTHER_DEPOT, "1/1.00"));
+    assert!(b.sources(DEPOT).is_empty(), "a draft is no activity");
+    b.approve(DEPOT, &[own]);
+    b.approve(OTHER_DEPOT, &[other]);
+    assert_eq!(b.sources(DEPOT), [Some(own)]);
+    assert_eq!(b.sources(OTHER_DEPOT), [Some(other)]);
+
+    let booking = b.activities(DEPOT)[0].cash_transaction_id;
+    b.v.delete_document(own).unwrap();
+    assert_eq!(b.sources(DEPOT), [None], "the activity stays without it");
+    assert_eq!(b.activities(DEPOT)[0].cash_transaction_id, booking);
+    assert_eq!(b.sources(OTHER_DEPOT), [Some(other)]);
+}
+
+#[test]
+fn only_the_document_that_says_what_was_approved_is_shown() {
+    let b = dkb();
+    let approved = b.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    b.approve(DEPOT, &[approved]);
+    // the same number, but other units and another price
+    let mut changed = replaced(purchase(DEPOT, "1/1.00"), "Stück 2,5", "Stück 5");
+    changed = replaced(changed, "400,125 EUR", "200,0625 EUR");
+    let changed = b.file(Some(DEPOT), &changed);
+    let copy = [purchase(DEPOT, "1/1.00"), vec!["Kopie".into()]].concat();
+    let copy = b.file(Some(DEPOT), &copy);
+    assert_eq!(b.sources(DEPOT), [Some(approved)]);
+    b.v.delete_document(approved).unwrap();
+    assert_eq!(b.sources(DEPOT), [Some(copy)]);
+    b.v.delete_document(copy).unwrap();
+    assert_eq!(b.sources(DEPOT), [None], "{changed} says something else");
+}
+
+#[test]
+fn an_activity_from_another_device_leads_to_its_document() {
+    let (a, b) = (dkb(), dkb());
+    let doc = a.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    a.approve(DEPOT, &[doc]);
+    b.merge(&a);
+    assert!(matches!(b.sources(DEPOT)[..], [Some(_)]));
+}
+
+#[test]
+fn an_activity_the_bank_lists_has_no_document() {
+    let b = dkb();
+    let depot = b.id(DEPOT);
+    let doc = b.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    let mut listed = b.drafts(DEPOT)[0].transaction.clone();
+    listed.external_id = "bank-1".into();
+    upsert(&b.v.db().unwrap(), depot, &listed).unwrap();
+    b.file(Some(DEPOT), &dividend(DEPOT));
+    assert_eq!(b.sources(DEPOT), [None], "{doc} is not its source");
 }

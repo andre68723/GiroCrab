@@ -890,6 +890,15 @@ impl Vault {
         depot_documents::drafts(&*self.db()?, account_id)
     }
 
+    /// The stored document each activity approved from a draft was read from: activity id to
+    /// document id. No entry once the document is deleted.
+    pub fn security_activity_documents(
+        &self,
+        account_id: i64,
+    ) -> Result<HashMap<i64, i64>, CoreError> {
+        depot_documents::sources(&*self.db()?, account_id)
+    }
+
     /// Makes the drafts read from `document_ids` activities of the depot. Returns the
     /// `external_id`s of the new activities: another device may have decided on some meanwhile.
     pub fn approve_security_drafts(

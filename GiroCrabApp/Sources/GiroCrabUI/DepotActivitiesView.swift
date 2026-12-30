@@ -23,6 +23,9 @@ struct DepotActivitiesView: View {
     let wide: Bool
     /// The row a jump led to, tinted for a moment.
     var revealedID: Int64?
+    /// Activity id → stored PDF statement it was approved from (`securityActivityDocuments`).
+    var documents: [Int64: Int64] = [:]
+    var showDocument: (Int64) -> Void = { _ in }
 
     /// Years with at least one activity in the chosen period, newest first: a year outside the period
     /// would only give an empty table.
@@ -146,6 +149,8 @@ struct DepotActivitiesView: View {
     private var valueW: CGFloat { 112 * textScale }
     private var costW: CGFloat { 76 * textScale }
     private var linkW: CGFloat { 28 * textScale }
+    /// Only depots with activities from statements have the column of `documentButton`.
+    private var documentColumn: CGFloat { documents.isEmpty ? 0 : linkW + 10 }
 
     /// The seven columns take about 700 points; below this the name and the ISIN would be cut off.
     static func showsTable(width: CGFloat, textScale: CGFloat) -> Bool { width >= 860 * textScale }
@@ -163,6 +168,7 @@ struct DepotActivitiesView: View {
                         .help("Bruttobetrag der Aktivität ohne Gebühren und Steuern, bei Ausschüttungen vor Quellensteuer. Gebühren und Steuern stehen in eigenen Spalten; der tatsächliche Geldbetrag steht in der verknüpften Buchung des Verrechnungskontos.")
                     sortHead(.fees).frame(width: costW, alignment: .trailing)
                     sortHead(.taxes).frame(width: costW, alignment: .trailing)
+                    if !documents.isEmpty { Color.clear.frame(width: linkW) }
                     Color.clear.frame(width: linkW)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 8)
@@ -183,7 +189,7 @@ struct DepotActivitiesView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .onGeometryChange(for: Bool.self) { [textScale] in Self.showsTable(width: $0.size.width, textScale: textScale) } action: { tableFits = $0 }
+        .onGeometryChange(for: Bool.self) { [textScale, documentColumn] in Self.showsTable(width: $0.size.width - documentColumn, textScale: textScale) } action: { tableFits = $0 }
         .onAppear { if LaunchOptions.current.expandRows, expanded.isEmpty { expanded = Set(shown.prefix(2).map(\.id)) } }
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.border, lineWidth: 1))
@@ -274,6 +280,18 @@ struct DepotActivitiesView: View {
         }
     }
 
+    @ViewBuilder
+    func documentButton(_ t: SecurityTransaction) -> some View {
+        if let id = documents[t.id] {
+            Button { showDocument(id) } label: {
+                Image(systemName: "doc.text.magnifyingglass").appFont(.body)
+            }
+            .buttonStyle(.borderless)
+            .help("Beleg anzeigen")
+            .accessibilityLabel("Beleg anzeigen")
+        }
+    }
+
     private func wideRow(_ t: SecurityTransaction) -> some View {
         HStack(spacing: 10) {
             dateBlock(t).frame(width: dateW, alignment: .leading)
@@ -299,6 +317,7 @@ struct DepotActivitiesView: View {
             Text(feeText(t)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: costW, alignment: .trailing)
             Text(taxText(t)).sensitive(.amounts).foregroundStyle(Theme.secondary).frame(width: costW, alignment: .trailing)
             // the column stays without a button: a frame around nothing takes no space and shifts the row
+            if !documents.isEmpty { Color.clear.frame(width: linkW, height: 1).overlay { documentButton(t) } }
             Color.clear.frame(width: linkW, height: 1).overlay { jump(t) }
         }
         .appFont(.callout, monospacedDigit: true)
@@ -337,6 +356,7 @@ struct DepotActivitiesView: View {
                     .foregroundStyle(Theme.text).lineLimit(1).fixedSize()
                 #if os(macOS)
                 // Reserve the action column even when there is no linked booking.
+                if !documents.isEmpty { Color.clear.frame(width: linkW, height: 1).overlay { documentButton(t) } }
                 Color.clear.frame(width: linkW, height: 1).overlay { jump(t) }
                 #endif
                 Button {
@@ -383,6 +403,13 @@ struct DepotActivitiesView: View {
             IdentifierDetailLine(isin: t.isin, wkn: t.wkn)
             if case let note = DepotActivities.noteText(t), !note.isEmpty, note != kindText(t) { line("Bankhinweis", note) }
             #if os(iOS)
+            if let id = documents[t.id] {
+                Button { showDocument(id) } label: {
+                    Label("Beleg anzeigen", systemImage: "doc.text.magnifyingglass")
+                }
+                .buttonStyle(.borderless)
+                .padding(.top, 2)
+            }
             if let id = t.cashTransactionId {
                 Button { model.revealBooking(id) } label: {
                     Label("Zur Buchung des Verrechnungskontos", systemImage: "arrow.right.circle")

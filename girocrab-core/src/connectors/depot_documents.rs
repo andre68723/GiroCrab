@@ -86,6 +86,17 @@ impl Statement {
         format!("{ID_PREFIX}{}:{}", rule.bank, self.number)
     }
 
+    /// Whether `activity` was approved from a statement with this content.
+    fn says(&self, activity: &SecurityTransaction) -> bool {
+        self.isin == activity.isin
+            && self.direction == activity.direction.as_str()
+            && self.booking_date == activity.booking_date
+            && self.settlement_date == activity.settlement_date
+            && (self.quantity - activity.quantity).abs() < 1e-6
+            && (self.price_cents, self.value_cents) == (activity.price_cents, activity.value_cents)
+            && (self.fees_cents, self.taxes_cents) == (activity.fees_cents, activity.taxes_cents)
+    }
+
     fn transaction(&self, external_id: String, name: Option<String>) -> SecurityTransaction {
         SecurityTransaction {
             external_id,
@@ -570,6 +581,44 @@ fn filed_at_another_depot(conn: &Connection, document: i64, depot: i64) -> CoreR
         [document, depot],
         |r| r.get(0),
     )?)
+}
+
+/// The stored document each approved activity of `depot` was read from, by the activity's id.
+/// Without an entry the document is gone, or the activity never had one: another document with the
+/// same number that says something else is not its source.
+pub(crate) fn sources(conn: &Connection, depot: i64) -> CoreResult<HashMap<i64, i64>> {
+    let mut out = HashMap::new();
+    let mut activities = crate::security_transactions::list(conn, depot)?;
+    activities.retain(|t| t.external_id.starts_with(ID_PREFIX));
+    if activities.is_empty() {
+        return Ok(out);
+    }
+    let Some(rule) = connector_of_account(conn, depot)?.and_then(|(_, c)| rule_for(&c)) else {
+        return Ok(out);
+    };
+    let number: String = conn.query_row(
+        "SELECT account_number FROM accounts WHERE id = ?1",
+        [depot],
+        |r| r.get(0),
+    )?;
+    let mut stored = reads(conn)?;
+    stored.sort_by_key(|(id, _)| *id);
+    // several documents may carry one number
+    let mut told: HashMap<String, Vec<(i64, Statement)>> = HashMap::new();
+    for (id, read) in stored {
+        // another depot may use the same number for a statement
+        if let Some(s) = read.statement.filter(|s| bare(&s.depot) == bare(&number)) {
+            told.entry(s.external_id(&rule)).or_default().push((id, s));
+        }
+    }
+    for activity in activities {
+        let found = told.get(&activity.external_id);
+        let source = found.and_then(|all| all.iter().find(|(_, s)| s.says(&activity)));
+        if let Some((document, _)) = source {
+            out.insert(activity.id, *document);
+        }
+    }
+    Ok(out)
 }
 
 /// The login of a depot and its connector.

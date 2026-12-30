@@ -166,6 +166,9 @@ Regeln:
   (`DepotStatementsBar`): der Dateidialog öffnet sofort, die PDFs werden beim Depot abgelegt und gleich gelesen. Nach
   einer Übernahme nennt dieselbe Zeile die Zahl und bietet „Rückgängig“ an, je Schritt als Ganzes, solange die
   Depotseite offen ist.
+- **Beleg einer Aktivität**: Aus einem Beleg übernommene Aktivitäten tragen in ihrer Zeile das Belegsymbol des Vorschlags
+  (iPhone und iPad: „Beleg anzeigen“ in den aufgeklappten Details), neben dem Sprung zur Kontobuchung. Es öffnet das PDF
+  und fehlt, sobald der Beleg gelöscht ist. Depots ohne solche Aktivitäten haben die Spalte nicht.
 - **Jahr** (nur Aktivitäten): Menü mit den Jahren, in denen es Aktivitäten im gewählten Zeitraum gibt, zusätzlich zu
   Art und Suche; es setzt sich beim Wechsel des Depots und des Zeitraums zurück. Die Zeile unter dem Filter nennt
   „Jahr: 2026“ neben dem Zeitraum.

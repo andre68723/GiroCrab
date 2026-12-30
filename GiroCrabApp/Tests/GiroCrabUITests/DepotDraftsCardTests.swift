@@ -59,4 +59,30 @@ final class DepotDraftsCardTests: XCTestCase {
         XCTAssertTrue(shown.contains("Musterfonds \(DepotDraftsCard.shortList)"), shown.text)
         XCTAssertFalse(shown.contains("Musterfonds \(DepotDraftsCard.shortList + 1)"), shown.text)
     }
+
+    func testOnlyActivitiesWithAStoredStatementShowItsSymbol() throws {
+        var activities = [draft(1).transaction, draft(2).transaction]
+        (activities[0].id, activities[1].id) = (1, 2)
+        func list(_ documents: [Int64: Int64], width: CGFloat) -> DepotActivitiesView {
+            DepotActivitiesView(all: activities, shown: activities, filter: .constant(.all), year: .constant(nil),
+                                sort: .constant(ActivitySort()), query: "", periodTitle: "", wide: width > 860, documents: documents)
+        }
+        func symbol(_ activity: SecurityTransaction, _ documents: [Int64: Int64]) throws -> Bool {
+            // not clear: a picture of nothing has no alpha channel and counts as ink
+            try drawsColor(Color.black.opacity(0.1).frame(width: 40, height: 40).overlay { list(documents, width: 1100).documentButton(activity) }, .opaqueInk)
+        }
+        XCTAssertTrue(try symbol(activities[0], [1: 7]))
+        XCTAssertFalse(try symbol(activities[1], [1: 7]))
+        XCTAssertFalse(try symbol(activities[0], [:]), "the statement was deleted")
+
+        // the column takes its place only in depots with such activities
+        let model = AppModel(options: LaunchOptions(arguments: ["--demo-seed"], environment: [:]))
+        let amount = Money.format(100_031, currency: "EUR")
+        for width in [1100.0, 600.0] {
+            func place(_ documents: [Int64: Int64]) throws -> CGFloat {
+                try DrawnContent(list(documents, width: width).environment(model).frame(width: width)).frame(of: amount).maxX
+            }
+            XCTAssertLessThan(try place([1: 7]), try place([:]) - 20, "\(width)")
+        }
+    }
 }

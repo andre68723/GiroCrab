@@ -10,6 +10,8 @@ struct DepotData {
     let transactions: [SecurityTransaction]
     /// Read from PDF statements, not approved yet.
     let drafts: [SecurityDraft]
+    /// Activity id → stored PDF statement it was approved from.
+    let documents: [Int64: Int64]
     /// The depot's value history (all of it; the period cuts it for the chart).
     let valuePoints: [DepotValuePoint]
     /// Positions no longer held that have a history, the latest sale first.
@@ -21,6 +23,7 @@ struct DepotData {
     var holdings: [Holding] { assets.map(\.holding) }
 
     init(accountId: Int64, revision: Int, assets: [ClassifiedAsset], transactions: [SecurityTransaction], drafts: [SecurityDraft] = [],
+         documents: [Int64: Int64] = [:],
          valuePoints: [DepotValuePoint], valuePositions: [ValuePosition], plans: InvestmentDashboard? = nil,
          plansKey: String = "") {
         self.plans = plans
@@ -30,6 +33,7 @@ struct DepotData {
         self.assets = assets
         self.transactions = transactions
         self.drafts = drafts
+        self.documents = documents
         self.valuePoints = valuePoints
         soldPositions = valuePositions.filter(\.isSoldSecurity).sorted { $0.lastDate > $1.lastDate }
     }
@@ -319,11 +323,13 @@ extension DepotDetailView {
                         try vault.depotValueHistory(accountIds: [id], days: DepotValueHistory.lookbackDays),
                         try vault.depotValuePositions(accountId: id),
                         try Self.plans(vault, accountId: id, period: period, transactions: transactions),
-                        try vault.listSecurityDrafts(accountId: id))
+                        try vault.listSecurityDrafts(accountId: id),
+                        try vault.securityActivityDocuments(accountId: id))
             }
             // nil: locked or swapped meanwhile; a cancelled load never replaces newer data
             guard !Task.isCancelled, let result else { return }
             let data = DepotData(accountId: id, revision: revision, assets: result.0, transactions: result.1, drafts: result.5,
+                                 documents: result.6,
                                  valuePoints: result.2, valuePositions: result.3, plans: result.4,
                                  plansKey: DepotPlans.key(period))
             load = .loaded(data)
@@ -671,10 +677,11 @@ extension DepotDetailView {
             DepotDraftsCard(drafts: data.drafts, busy: decidingDrafts,
                             approve: { decide($0, approve: true) },
                             reject: { decide([$0], approve: false) },
-                            showDocument: showDocument)
+                            showDocument: { showDocument($0.documentId) })
         }
         DepotActivitiesView(all: data.transactions, shown: shown, filter: $activityFilter, year: $activityYear, export: { exportCSV(data) }, sort: $activitySort, query: query,
-                            periodTitle: model.depotPeriodTitle, wide: wide, revealedID: revealedActivity?.id)
+                            periodTitle: model.depotPeriodTitle, wide: wide, revealedID: revealedActivity?.id,
+                            documents: data.documents, showDocument: showDocument)
     }
 
     /// Stores the user's decision; the reload then shows the drafts left and the new activities.
@@ -728,13 +735,14 @@ extension DepotDetailView {
         }
     }
 
-    private func showDocument(_ draft: SecurityDraft) {
-        let id = draft.documentId
+    private func showDocument(_ id: Int64) {
         Task {
             let found = try? await model.vaultOffMain { vault in
                 try vault.listAllDocuments(filter: DocumentFilter(accountId: nil, docType: nil, search: nil, unlinkedOnly: false, connectionId: nil)).first { $0.id == id }
             }
             draftDocument = found.flatMap { $0 } ?? nil
+            // deleted meanwhile: its button goes
+            if draftDocument == nil { reloadToken += 1 }
         }
     }
 }
