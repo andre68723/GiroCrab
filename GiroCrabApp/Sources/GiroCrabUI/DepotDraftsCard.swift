@@ -6,26 +6,56 @@ extension BankConnection {
     var readsDepotStatements: Bool { connector == .finTsGeneric && bankCode == "12030000" }
 }
 
-/// Above the suggestions of a depot whose statements are read: adds PDFs.
+/// Suggestions accepted in one step, to be taken back as a whole while the depot page is open.
+struct DraftApproval: Equatable {
+    let accountId: Int64
+    let vaultRevision: Int
+    /// `externalId` of the activities: they can be taken back without their document too.
+    let activities: [String]
+    var count: Int { activities.count }
+}
+
+/// Above the suggestions of a depot whose statements are read: adds PDFs, takes the last approval back.
 /// Also there without any suggestion or activity.
 struct DepotStatementsBar: View {
+    let lastApproval: DraftApproval?
     let busy: Bool
+    let undo: (DraftApproval) -> Void
     let add: ([URL]) -> Void
     let failed: (Error) -> Void
     @State private var picking = false
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { approval; Spacer(minLength: 8); addButton }
+            VStack(alignment: .leading, spacing: 8) { approval; addButton }
+        }
+        .disabled(busy)
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.pdf], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): add(urls)
+            case .failure(let error): failed(error)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var approval: some View {
+        if let lastApproval {
+            HStack(spacing: 8) {
+                Label("\(lastApproval.count) Aktivitäten übernommen", systemImage: "checkmark.circle")
+                    .appFont(.callout).foregroundStyle(Theme.secondary)
+                Button("Rückgängig") { undo(lastApproval) }
+                    .help("Entfernt diese Aktivitäten wieder. Die Vorschläge stehen danach erneut zur Entscheidung.")
+            }
+            .fixedSize()
+        }
+    }
+
+    private var addButton: some View {
         Button { picking = true } label: { Label("Belege importieren …", systemImage: "plus.circle") }
             .help("PDF-Abrechnungen auswählen. GiroCrab speichert sie bei diesem Depot und schlägt daraus Aktivitäten vor.")
             .fixedSize()
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .disabled(busy)
-            .fileImporter(isPresented: $picking, allowedContentTypes: [.pdf], allowsMultipleSelection: true) { result in
-                switch result {
-                case .success(let urls): add(urls)
-                case .failure(let error): failed(error)
-                }
-            }
     }
 }
 

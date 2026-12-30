@@ -100,6 +100,8 @@ struct DepotDetailView: View {
     @State private var distributionState = DistributionsState()
     @State private var reloadToken = 0
     @State private var decidingDrafts = false
+    /// Newest last; other depots and vaults keep theirs.
+    @State private var approvals: [DraftApproval] = []
     @State private var draftDocument: DocumentInfo?
     @State private var query = ""
     @State private var sort = DepotSort()
@@ -661,7 +663,8 @@ extension DepotDetailView {
         let shown = shownActivities(data)
         if model.connections.first(where: { $0.id == account.connectionId })?.readsDepotStatements == true {
             DepotStatementsBar(
-                busy: decidingDrafts, add: addStatements,
+                lastApproval: approvals.last { $0.accountId == account.id && $0.vaultRevision == model.vaultRevision },
+                busy: decidingDrafts, undo: undo, add: addStatements,
                 failed: { model.showError(String(localized: "Beleg konnte nicht importiert werden"), $0.localizedDescription) })
         }
         if !data.drafts.isEmpty {
@@ -676,17 +679,39 @@ extension DepotDetailView {
 
     /// Stores the user's decision; the reload then shows the drafts left and the new activities.
     private func decide(_ drafts: [SecurityDraft], approve: Bool) {
-        let id = account.id, documents = drafts.map(\.documentId)
+        let id = account.id, documents = drafts.map(\.documentId), revision = model.vaultRevision
         decidingDrafts = true
         Task {
             defer { decidingDrafts = false }
             do {
-                let count = try await model.vaultOffMain { vault in
-                    approve ? try vault.approveSecurityDrafts(accountId: id, documentIds: documents)
-                        : try vault.rejectSecurityDrafts(accountId: id, documentIds: documents)
+                // only what this step approved: another device may have decided on some meanwhile
+                let approved: [String]? = try await model.vaultOffMain { vault in
+                    if approve { return try vault.approveSecurityDrafts(accountId: id, documentIds: documents) }
+                    _ = try vault.rejectSecurityDrafts(accountId: id, documentIds: documents)
+                    return []
                 }
-                guard let count else { return }
-                if approve { model.showToast(String(localized: "\(Int(count)) Aktivitäten übernommen")) }
+                guard let approved else { return }
+                if !approved.isEmpty {
+                    approvals.append(DraftApproval(accountId: id, vaultRevision: revision, activities: approved))
+                }
+            } catch {
+                model.toast = describe(error)
+            }
+            reloadToken += 1
+        }
+    }
+
+    private func undo(_ approval: DraftApproval) {
+        guard approval.vaultRevision == model.vaultRevision else { return }
+        decidingDrafts = true
+        Task {
+            defer { decidingDrafts = false }
+            do {
+                let count = try await model.vaultOffMain {
+                    try $0.undoSecurityDraftApproval(accountId: approval.accountId, externalIds: approval.activities)
+                }
+                guard count != nil else { return }
+                approvals.removeAll { $0 == approval }
             } catch {
                 model.toast = describe(error)
             }

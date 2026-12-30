@@ -19650,6 +19650,17 @@
         }
       }
     },
+    "Entfernt diese Aktivitäten wieder. Die Vorschläge stehen danach erneut zur Entscheidung." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Removes these activities again. The suggestions are then open for a decision once more."
+          }
+        }
+      }
+    },
     "Entsperren abgebrochen." : {
       "extractionState" : "manual",
       "localizations" : {

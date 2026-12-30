@@ -890,12 +890,13 @@ impl Vault {
         depot_documents::drafts(&*self.db()?, account_id)
     }
 
-    /// Makes the drafts read from `document_ids` activities of the depot. Returns how many.
+    /// Makes the drafts read from `document_ids` activities of the depot. Returns the
+    /// `external_id`s of the new activities: another device may have decided on some meanwhile.
     pub fn approve_security_drafts(
         &self,
         account_id: i64,
         document_ids: Vec<i64>,
-    ) -> Result<u32, CoreError> {
+    ) -> Result<Vec<String>, CoreError> {
         self.decide_security_drafts(account_id, &document_ids, true)
     }
 
@@ -906,7 +907,23 @@ impl Vault {
         account_id: i64,
         document_ids: Vec<i64>,
     ) -> Result<u32, CoreError> {
-        self.decide_security_drafts(account_id, &document_ids, false)
+        let rejected = self.decide_security_drafts(account_id, &document_ids, false)?;
+        Ok(rejected.len() as u32)
+    }
+
+    /// Takes back `approve_security_drafts`: the activities `external_ids` go and their
+    /// drafts are open again, unless the document was deleted meanwhile.
+    /// Returns how many.
+    pub fn undo_security_draft_approval(
+        &self,
+        account_id: i64,
+        external_ids: Vec<String>,
+    ) -> Result<u32, CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let n = depot_documents::undo_approval(&tx, account_id, &external_ids)?;
+        tx.commit()?;
+        Ok(n)
     }
 
     /// Stores a statement (PDF) the user picked for a depot and reads it at once.
@@ -937,12 +954,12 @@ impl Vault {
         account_id: i64,
         document_ids: &[i64],
         approve: bool,
-    ) -> Result<u32, CoreError> {
+    ) -> Result<Vec<String>, CoreError> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let n = depot_documents::decide(&tx, account_id, document_ids, approve)?;
+        let decided = depot_documents::decide(&tx, account_id, document_ids, approve)?;
         tx.commit()?;
-        Ok(n)
+        Ok(decided)
     }
 
     pub(crate) fn list_accounts_locked(

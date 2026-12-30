@@ -388,8 +388,11 @@ pub(crate) fn merge_attached(conn: &Connection, acc_map: &HashMap<i64, i64>) -> 
             }
             Some((id, changed, _)) if o.changed > changed => {
                 upsert(conn, *acc, &o.t)?;
+                // a deleted row holds no booking: it is free for another activity
                 conn.execute(
-                    "UPDATE security_transactions SET changed_ms = ?2, deleted_ms = ?3 WHERE id = ?1",
+                    "UPDATE security_transactions SET changed_ms = ?2, deleted_ms = ?3,
+                            cash_transaction_id = CASE WHEN ?3 IS NULL THEN cash_transaction_id END
+                      WHERE id = ?1",
                     params![id, o.changed, o.deleted],
                 )?;
             }

@@ -31,10 +31,20 @@ final class DepotDraftsCardTests: XCTestCase {
         }
     }
 
-    func testStatementsCanAlwaysBeAdded() throws {
+    func testStatementsCanAlwaysBeAddedAndTheLastApprovalTakenBack() throws {
+        func bar(_ approval: DraftApproval?, width: CGFloat = 900) -> some View {
+            DepotStatementsBar(lastApproval: approval, busy: false, undo: { _ in }, add: { _ in }, failed: { _ in })
+                .frame(width: width)
+        }
+        let add = String(localized: "Belege importieren …"), undo = String(localized: "Rückgängig")
+        let empty = try DrawnContent(bar(nil))
+        XCTAssertTrue(empty.contains(add), empty.text)
+        XCTAssertFalse(empty.contains(undo), empty.text)
         for width in [900.0, 340.0] {
-            let bar = try DrawnContent(DepotStatementsBar(busy: false, add: { _ in }, failed: { _ in }).frame(width: width))
-            XCTAssertTrue(bar.contains(String(localized: "Belege importieren …")), bar.text)
+            let shown = try DrawnContent(bar(DraftApproval(accountId: 1, vaultRevision: 0, activities: ["a", "b", "c"]), width: width))
+            for text in [add, undo, String(localized: "\(3) Aktivitäten übernommen")] {
+                XCTAssertTrue(shown.contains(text), "\(text) in \(shown.text)")
+            }
         }
     }
 

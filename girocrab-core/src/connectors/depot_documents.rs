@@ -392,14 +392,14 @@ fn net_cents(t: &SecurityTransaction) -> i64 {
 }
 
 /// Turns the drafts of `documents` into activities of `depot` (`approve`), or puts them aside.
-/// What is no draft (any more) is left out. Returns how many there were.
+/// What is no draft (any more) is left out. Returns the `external_id`s of those it decided on.
 pub(crate) fn decide(
     conn: &Connection,
     depot: i64,
     documents: &[i64],
     approve: bool,
-) -> CoreResult<u32> {
-    let mut n = 0;
+) -> CoreResult<Vec<String>> {
+    let mut decided = Vec::new();
     for draft in drafts(conn, depot)? {
         if !documents.contains(&draft.document_id) {
             continue;
@@ -409,12 +409,53 @@ pub(crate) fn decide(
             withdraw(conn, depot, &draft.transaction.external_id)?;
             forget_again(conn, draft.document_id)?;
         }
-        n += 1;
+        decided.push(draft.transaction.external_id);
     }
-    if approve && n > 0 {
+    if approve && !decided.is_empty() {
         link_cash_bookings(conn)?;
     }
-    Ok(n)
+    Ok(decided)
+}
+
+/// Takes back approvals of [`decide`]: the activities `external_ids` go, their cash bookings are
+/// free again and the drafts open, as far as their documents are still stored. Returns how many
+/// activities there were. Other devices see a rejection.
+pub(crate) fn undo_approval(
+    conn: &Connection,
+    depot: i64,
+    external_ids: &[String],
+) -> CoreResult<u32> {
+    let Some(rule) = connector_of_account(conn, depot)?.and_then(|(_, c)| rule_for(&c)) else {
+        return Ok(0);
+    };
+    let mut undone = HashSet::new();
+    for id in external_ids.iter().filter(|id| id.starts_with(ID_PREFIX)) {
+        // a link left on the deleted row would keep the booking taken
+        let live = conn.execute(
+            "UPDATE security_transactions SET cash_transaction_id = NULL
+              WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NULL",
+            params![depot, id],
+        )?;
+        if live > 0 {
+            withdraw(conn, depot, id)?;
+            undone.insert(id.as_str());
+        }
+    }
+    let number: String = conn.query_row(
+        "SELECT account_number FROM accounts WHERE id = ?1",
+        [depot],
+        |r| r.get(0),
+    )?;
+    for (document, mut read) in reads(conn)? {
+        let told = read.statement.as_ref().is_some_and(|s| {
+            bare(&s.depot) == bare(&number) && undone.contains(s.external_id(&rule).as_str())
+        });
+        if told {
+            read.again = true;
+            save(conn, document, &read)?;
+        }
+    }
+    Ok(undone.len() as u32)
 }
 
 /// Stores a PDF the user picked at `depot` and reads it at once. It is filed at the depot of the

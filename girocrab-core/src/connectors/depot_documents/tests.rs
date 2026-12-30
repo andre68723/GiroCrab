@@ -260,9 +260,21 @@ impl Bank {
         self.v.list_security_transactions(self.id(depot)).unwrap()
     }
 
-    fn approve(&self, depot: &str, documents: &[i64]) -> u32 {
+    fn approve(&self, depot: &str, documents: &[i64]) -> usize {
+        self.approved(depot, documents).len()
+    }
+
+    fn approved(&self, depot: &str, documents: &[i64]) -> Vec<String> {
         let ids = documents.to_vec();
         self.v.approve_security_drafts(self.id(depot), ids).unwrap()
+    }
+
+    /// Takes back the activities with these statement numbers.
+    fn undo(&self, depot: &str, numbers: &[&str]) -> u32 {
+        let ids = numbers.iter().map(|n| format!("beleg:dkb:{n}")).collect();
+        self.v
+            .undo_security_draft_approval(self.id(depot), ids)
+            .unwrap()
     }
 
     fn import(&self, depot: &str, lines: &[String]) -> StatementImport {
@@ -600,6 +612,58 @@ fn statements_an_older_version_stored_are_read_when_the_vault_opens() {
 }
 
 #[test]
+fn an_approval_taken_back_frees_the_booking_and_opens_the_drafts() {
+    let b = dkb();
+    b.fetch(&[RemoteTransaction {
+        account_ref: "giro".into(),
+        external_id: "b1".into(),
+        booking_date: "2026-10-07".into(),
+        value_date: "2026-10-07".into(),
+        amount_cents: -1_001_81,
+        currency: "EUR".into(),
+        purpose: "Wertpapierkauf".into(),
+        ..Default::default()
+    }]);
+    let docs = [
+        b.file(Some(DEPOT), &purchase(DEPOT, "1/1.00")),
+        b.file(Some(DEPOT), &dividend(DEPOT)),
+    ];
+    let numbers = ["1/1.00", "70000000001"];
+    assert_eq!(b.undo(DEPOT, &numbers), 0, "nothing approved yet");
+    assert_eq!(b.approve(DEPOT, &docs), 2);
+    assert_eq!(b.undo(OTHER_DEPOT, &numbers), 0);
+    assert_eq!(b.undo(DEPOT, &numbers), 2);
+    assert_eq!(b.undo(DEPOT, &numbers), 0, "only once");
+    assert!(b.activities(DEPOT).is_empty());
+    let linked: i64 =
+        b.v.db()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM security_transactions WHERE cash_transaction_id IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(linked, 0, "the booking is free for another activity");
+    b.fetch(&[]);
+    assert_eq!(b.drafts(DEPOT).len(), 2, "also after a fetch");
+
+    // approved once more: linked once more
+    assert_eq!(b.approve(DEPOT, &docs), 2);
+    let list = b.activities(DEPOT);
+    let buy = list
+        .iter()
+        .find(|t| t.direction == SecurityDirection::Buy)
+        .unwrap();
+    assert!(buy.cash_transaction_id.is_some());
+    // and a draft that was opened again can be rejected
+    b.undo(DEPOT, &numbers[..1]);
+    assert_eq!(b.reject(DEPOT, &docs[..1]), 1);
+    assert!(b.drafts(DEPOT).is_empty());
+    assert_eq!(b.activities(DEPOT).len(), 1);
+}
+
+#[test]
 fn a_statement_added_to_a_depot_is_offered_at_once() {
     let b = dkb();
     let p = purchase(DEPOT, "1/1.00");
@@ -674,4 +738,69 @@ fn a_rejected_statement_deleted_and_added_again_is_offered_again() {
         b.v.delete_document(d.id).unwrap();
     }
     assert_eq!(b.import(DEPOT, &lines), StatementImport::Draft);
+}
+
+#[test]
+fn an_approval_is_taken_back_although_its_document_is_deleted() {
+    let b = dkb();
+    let lines = purchase(DEPOT, "1/1.00");
+    let doc = b.file(Some(DEPOT), &lines);
+    b.approve(DEPOT, &[doc]);
+    b.v.delete_document(doc).unwrap();
+    assert_eq!(b.undo(DEPOT, &["1/1.00"]), 1);
+    assert!(b.activities(DEPOT).is_empty() && b.drafts(DEPOT).is_empty());
+    assert_eq!(b.import(DEPOT, &lines), StatementImport::Draft);
+}
+
+#[test]
+fn an_approval_taken_back_frees_the_booking_on_the_other_device_too() {
+    let (a, b) = (dkb(), dkb());
+    a.fetch(&[RemoteTransaction {
+        account_ref: "giro".into(),
+        external_id: "b1".into(),
+        booking_date: "2026-10-07".into(),
+        value_date: "2026-10-07".into(),
+        amount_cents: -1_001_81,
+        currency: "EUR".into(),
+        purpose: "Wertpapierkauf".into(),
+        ..Default::default()
+    }]);
+    let doc = a.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    a.approve(DEPOT, &[doc]);
+    b.merge(&a);
+    assert!(b.activities(DEPOT)[0].cash_transaction_id.is_some());
+
+    a.undo(DEPOT, &["1/1.00"]);
+    b.merge(&a);
+    assert!(b.activities(DEPOT).is_empty());
+    // another statement of the same purchase takes the booking
+    let next = b.file(Some(DEPOT), &purchase(DEPOT, "2/1.00"));
+    b.approve(DEPOT, &[next]);
+    assert!(b.activities(DEPOT)[0].cash_transaction_id.is_some());
+}
+
+#[test]
+fn taking_back_an_approval_leaves_what_another_device_approved_meanwhile() {
+    let (a, b) = (dkb(), dkb());
+    let docs = [
+        a.file(Some(DEPOT), &purchase(DEPOT, "1/1.00")),
+        a.file(Some(DEPOT), &dividend(DEPOT)),
+    ];
+    b.merge(&a);
+    let shown = b.drafts(DEPOT);
+    let buy = shown
+        .iter()
+        .find(|d| d.transaction.direction == SecurityDirection::Buy)
+        .unwrap();
+    b.approve(DEPOT, &[buy.document_id]);
+    // a sync arrives while `a` still shows both drafts
+    a.merge(&b);
+    let approved = a.approved(DEPOT, &docs);
+    assert_eq!(approved, ["beleg:dkb:70000000001"]);
+    let depot = a.id(DEPOT);
+    let undone = a.v.undo_security_draft_approval(depot, approved).unwrap();
+    assert_eq!(undone, 1);
+    let left = a.activities(DEPOT);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].external_id, "beleg:dkb:1/1.00");
 }

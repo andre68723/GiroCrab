@@ -78,7 +78,9 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
   Käufe und Erträge stehen nur in den PDF-Abrechnungen. `connectors/depot_documents.rs` liest jeden Beleg einmal
   (Einstellung `doc.depot_activity.<Beleg>`, geht mit dem Beleg) und macht daraus einen Vorschlag. Erst die Freigabe
   schreibt eine Zeile (`approve_security_drafts`); ein verworfener Vorschlag steht als gelöschte Zeile, damit die
-  Entscheidung andere Geräte erreicht. Gelesen werden Käufe, Fonds-Ausschüttungen und Dividenden, und nur, wenn alle
+  Entscheidung andere Geräte erreicht. `undo_security_draft_approval` löscht die Zeile wieder, löst ihre Kontobuchung
+  und bietet den Vorschlag auf diesem Gerät erneut an; andere Geräte sehen ihn als verworfen.
+  Gelesen werden Käufe, Fonds-Ausschüttungen und Dividenden, und nur, wenn alle
   Angaben da sind und die Beträge aufgehen. Die Depotnummer im Beleg muss genau ein Depot treffen. Was die Bank schon
   als Aktivität führt, wird nicht vorgeschlagen; verglichen werden ISIN, Richtung, Tag und Betrag (brutto oder netto).
   Der Vergleich gilt nur vor der Freigabe: Für die DKB schreibt heute kein anderer Weg Aktivitäten. Ein Konnektor, der
