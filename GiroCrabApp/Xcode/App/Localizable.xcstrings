@@ -1005,6 +1005,47 @@
         }
       }
     },
+    "%lld Aktivitäten übernommen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Aktivität übernommen"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Aktivitäten übernommen"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld activity accepted"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld activities accepted"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld Belege an „%@“ angehängt" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1966,6 +2007,88 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld transactions imported. For older transactions, choose “Umsätze anzeigen” in the portal and confirm the SMS code – the import then continues automatically."
+          }
+        }
+      }
+    },
+    "%lld Vorschläge für Depot-Aktivitäten" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Vorschlag für Depot-Aktivitäten"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Vorschläge für Depot-Aktivitäten"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld suggestion for securities account activities"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld suggestions for securities account activities"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld Vorschläge werden zu Aktivitäten dieses Depots." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Vorschlag wird zu einer Aktivität dieses Depots."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Vorschläge werden zu Aktivitäten dieses Depots."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld suggestion becomes an activity of this securities account."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld suggestions become activities of this securities account."
+                }
+              }
+            }
           }
         }
       }
@@ -5852,6 +5975,17 @@
         }
       }
     },
+    "Alle Vorschläge übernehmen?" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accept all suggestions?"
+          }
+        }
+      }
+    },
     "Alle Zahlungen des Monats zeigen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6046,6 +6180,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "All · Everyday · Savings Plans"
+          }
+        }
+      }
+    },
+    "Alle übernehmen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accept all"
+          }
+        }
+      }
+    },
+    "Alle übernehmen …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Accept all …"
           }
         }
       }
@@ -8147,6 +8303,17 @@
         }
       }
     },
+    "Aus gespeicherten Belegen gelesen. Erst wenn Sie einen Vorschlag übernehmen, zählt er als Aktivität dieses Depots." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Read from stored documents. A suggestion counts as an activity of this securities account only once you accept it."
+          }
+        }
+      }
+    },
     "Aus: Das Konto wird archiviert und ausgeblendet, seine Daten bleiben erhalten." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -10091,6 +10258,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Receipt"
+          }
+        }
+      }
+    },
+    "Beleg anzeigen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show document"
           }
         }
       }
@@ -22700,6 +22878,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "GiroCrab could not verify whether this version may still communicate with banks safely. Please try again later, or allow connections to raw.githubusercontent.com in your firewall or Little Snitch."
+          }
+        }
+      }
+    },
+    "GiroCrab liest die vorhandenen Belege dieses Bankzugangs erneut und schlägt Depot-Aktivitäten daraus vor, auch solche, die Sie verworfen haben. Übernommene Aktivitäten bleiben." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GiroCrab reads this bank connection’s existing documents again and suggests securities account activities from them, including ones you dismissed. Accepted activities stay."
           }
         }
       }
@@ -44732,6 +44921,17 @@
         }
       }
     },
+    "Verwerfen" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dismiss"
+          }
+        }
+      }
+    },
     "Verwerfen und schließen" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -45482,6 +45682,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Suggestions"
+          }
+        }
+      }
+    },
+    "Vorschläge aus Belegen (%lld)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suggestions from documents (%lld)"
           }
         }
       }
@@ -50377,6 +50588,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Above the list"
+          }
+        }
+      }
+    },
+    "Über „Dokumente neu einsortieren“ im Bankzugang erscheint der Vorschlag wieder" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“Refile documents” in the bank connection brings the suggestion back"
           }
         }
       }

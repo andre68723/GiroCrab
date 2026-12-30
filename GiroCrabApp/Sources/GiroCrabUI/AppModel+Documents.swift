@@ -417,9 +417,10 @@ extension AppModel {
             let result = try await pin.run { try $0.resortPortalDocuments(connectionId: id) }
             guard isCurrent(pin) else { return }
             let message = String(localized: "\(Int(result.resorted)) Dokumente neu einsortiert · \(Int(result.linked)) Buchungen verknüpft")
+                + (result.drafts > 0 ? " · " + String(localized: "\(Int(result.drafts)) Vorschläge für Depot-Aktivitäten") : "")
             showToast(message)
             logSync(connectionID: id, source: .manual, outcome: .ok, message: message)
-            if result.resorted > 0 || result.linked > 0 { documentsChanged() }
+            if result.resorted > 0 || result.linked > 0 || result.drafts > 0 { documentsChanged() }
         } catch {
             guard isCurrent(pin) else { return }
             let message = describe(error)

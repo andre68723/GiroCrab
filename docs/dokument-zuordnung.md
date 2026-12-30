@@ -67,4 +67,7 @@ Tresor genau ein comdirect-Zugang aufgezeichnet ist. Ein früherer, gelöschter 
 zählt mit. FNZ und Quirion übernehmen die gemeinsamen Titelregeln für
 PostBox-Dokumente.
 
+Beim DKB-Zugang (FinTS) liest „Dokumente neu einsortieren …“ die gespeicherten Belege erneut und schlägt daraus
+Depot-Aktivitäten vor, auch zuvor verworfene. Übernommene Aktivitäten, Dokumenttypen und Ablagekonten bleiben.
+
 Zum fortsetzbaren Abruf der Belege und Buchungen siehe [Trade Republic](trade-republic-connector.md).

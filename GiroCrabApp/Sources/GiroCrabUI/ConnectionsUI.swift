@@ -342,6 +342,10 @@ struct ConnectionEditSheet: View {
     }
     /// C24 through Enable Banking: statements from the web banking.
     private var isC24: Bool { model.connectionKey(connection) == "enablebanking:DE:C24" }
+    /// DKB via FinTS: depot activities are read from the stored statements (#2250).
+    private var isDkbFinTS: Bool {
+        connection.connector == .finTsGeneric && connection.bankCode == "12030000"
+    }
     private var isComdirect: Bool {
         connection.connector == .comdirect
             || (connection.connector == .finTsGeneric && ["20041111", "20041133", "20041144", "20041155"].contains(connection.bankCode))
@@ -802,7 +806,7 @@ struct ConnectionEditSheet: View {
                     if let t = connection.lastSyncUnix {
                         LabeledContent("Letzter Abruf") { Text(Date(timeIntervalSince1970: TimeInterval(t)), style: .relative) }
                     }
-                    if isTR || isComdirect || [.fnz, .quirion].contains(connection.connector) {
+                    if isTR || isComdirect || isDkbFinTS || [.fnz, .quirion].contains(connection.connector) {
                         Button("Dokumente neu einsortieren …") { confirmResort = true }
                             .disabled(resorting || model.syncingConnectionID != nil)
                     }
@@ -876,7 +880,9 @@ struct ConnectionEditSheet: View {
             }
             Button("Abbrechen", role: .cancel) {}
         } message: {
-            Text("GiroCrab prüft die vorhandenen Belege dieses Bankzugangs erneut. Dabei können sich Dokumenttypen und manuell gewählte Ablagekonten ändern. Bestehende Buchungsverknüpfungen bleiben erhalten. Offene Belege können eine neue Verknüpfung erhalten, auch wenn Sie diese zuvor gelöst haben.")
+            Text(isDkbFinTS
+                ? "GiroCrab liest die vorhandenen Belege dieses Bankzugangs erneut und schlägt Depot-Aktivitäten daraus vor, auch solche, die Sie verworfen haben. Übernommene Aktivitäten bleiben."
+                : "GiroCrab prüft die vorhandenen Belege dieses Bankzugangs erneut. Dabei können sich Dokumenttypen und manuell gewählte Ablagekonten ändern. Bestehende Buchungsverknüpfungen bleiben erhalten. Offene Belege können eine neue Verknüpfung erhalten, auch wenn Sie diese zuvor gelöst haben.")
         }
         .confirmationDialog("Historie neu aufbauen?", isPresented: $confirmRebuild, titleVisibility: .visible) {
             Button("Neu aufbauen") { model.resetTradeRepublicHistory(connection.id) }
