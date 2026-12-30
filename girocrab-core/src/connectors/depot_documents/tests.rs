@@ -1,0 +1,593 @@
+//! The wording and the order of the parts are the bank's; every name, number and amount is made up.
+
+use std::sync::Arc;
+
+use super::*;
+use crate::connectors::{FetchResult, RemoteAccount, RemoteTransaction, store_fetch};
+use crate::models::AccountKind;
+use crate::pdf_text::glyph_pdf;
+use crate::vault::Vault;
+
+const DEPOT: &str = "500111222";
+const OTHER_DEPOT: &str = "500333444";
+const ISIN: &str = "IE00B0000000";
+
+fn purchase(depot: &str, number: &str) -> Vec<String> {
+    [
+        "Depotnummer",
+        depot,
+        "Auftragsnummer",
+        number,
+        "Datum",
+        "06.10.2026",
+        "Wertpapier Abrechnung Kauf",
+        "Nominale",
+        "Wertpapierbezeichnung",
+        "ISIN",
+        "(WKN)",
+        "Stück 2,5",
+        "MUSTERFONDS WORLD ETF",
+        "REG. SHARES USD ACC. ON",
+        ISIN,
+        "(A0B1C2)",
+        "Handels-/Ausführungsplatz",
+        "Außerbörslich",
+        "Schlusstag/-Zeit",
+        "05.10.2026 09:04:00",
+        "Ausführungskurs",
+        "400,125 EUR",
+        "Kurswert",
+        "1.000,31-",
+        "EUR",
+        "Provision",
+        "1,50-",
+        "EUR",
+        "Ausmachender Betrag",
+        "1.001,81-",
+        "EUR",
+        "Den Gegenwert buchen wir mit Valuta 07.10.2026 zu Lasten des Kontos 1000200030",
+        "Ihr ETF-Sparplan Nr.",
+        "1",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// In a foreign currency, with withheld tax abroad and at home.
+fn dividend(depot: &str) -> Vec<String> {
+    [
+        "Dividendengutschrift",
+        "Nominale",
+        "Wertpapierbezeichnung",
+        "ISIN",
+        "(WKN)",
+        "Stück 40",
+        "MUSTER AG",
+        "NAM. SF 1,00",
+        "CH0000000000",
+        "(B1C2D3)",
+        "Zahlbarkeitstag",
+        "12.05.2026",
+        "Ex-Tag",
+        "10.05.2026",
+        "Devisenkurs",
+        "EUR / CHF",
+        "1,2500",
+        "Devisenkursdatum",
+        "12.05.2026",
+        "Dividende pro Stück",
+        "3,125",
+        "CHF",
+        "Dividendengutschrift",
+        "125,00",
+        "CHF",
+        "100,00+",
+        "EUR",
+        "Einbehaltene Quellensteuer 35 % auf 125,00 CHF",
+        "35,00-",
+        "EUR",
+        "Anrechenbare Quellensteuer 15 % auf 100,00 EUR",
+        "15,00",
+        "EUR",
+        "Verrechnete anrechenbare ausländische Quellensteuer",
+        "(Verhältnis 100/25) auf 15,00 EUR",
+        "60,00 -",
+        "EUR",
+        "Kapitalertragsteuer 25 % auf 40,00 EUR",
+        "10,00-",
+        "EUR",
+        "Solidaritätszuschlag 5,5 % auf 10,00 EUR",
+        "0,55-",
+        "EUR",
+        "Ausmachender Betrag",
+        "54,45+",
+        "EUR",
+        "Den Betrag buchen wir mit Wertstellung 14.05.2026 zu Gunsten des Kontos",
+        "Depotnummer",
+        depot,
+        "Abrechnungsnr.",
+        "70000000001",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+fn distribution(depot: &str) -> Vec<String> {
+    [
+        "Ausschüttung Investmentfonds",
+        "Nominale",
+        "Wertpapierbezeichnung",
+        "ISIN",
+        "(WKN)",
+        "Stück 100,5",
+        "MUSTERFONDS EUROPA",
+        ISIN,
+        "(A0B1C2)",
+        "Zahlbarkeitstag",
+        "15.06.2026",
+        "Ausschüttung pro St.",
+        "0,200000000",
+        "EUR",
+        "Ausschüttung",
+        "20,10+",
+        "EUR",
+        "Ausmachender Betrag",
+        "20,10+",
+        "EUR",
+        "Den Betrag buchen wir mit Wertstellung 15.06.2026 zu Gunsten des Kontos",
+        "Depotnummer",
+        depot,
+        "Abrechnungsnr.",
+        "70000000002",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+fn replaced(mut lines: Vec<String>, from: &str, to: &str) -> Vec<String> {
+    let line = lines.iter_mut().find(|l| l.as_str() == from);
+    *line.expect("a line of the statement") = to.into();
+    lines
+}
+
+fn read(lines: &[String]) -> Option<Statement> {
+    (dkb::RULE.parse)(&lines.join(" "))
+}
+
+struct Bank {
+    _dir: crate::test_support::TempDir,
+    v: Arc<Vault>,
+    conn: i64,
+}
+
+fn account(external_ref: &str, kind: AccountKind) -> RemoteAccount {
+    RemoteAccount {
+        external_ref: external_ref.into(),
+        name: external_ref.into(),
+        owner: String::new(),
+        iban: String::new(),
+        account_number: external_ref.into(),
+        currency: "EUR".into(),
+        kind,
+        balance_cents: 0,
+        balance_date: String::new(),
+    }
+}
+
+fn login(v: &Vault, blz: &str) -> i64 {
+    let key = format!("fints:{blz}");
+    let kind = ConnectorKind::FinTsGeneric;
+    let db = v.db().unwrap();
+    let name = format!("login-{}", db.last_insert_rowid());
+    Vault::add_bank_connection_keyed(&db, kind, &key, Some(blz), String::new(), name)
+        .unwrap()
+        .0
+}
+
+fn bank(blz: &str) -> Bank {
+    let dir = crate::test_support::TempDir::new("girocrab-depot-documents");
+    let path = dir.join("v.db").to_string_lossy().to_string();
+    let v = Vault::open(path, vec![8u8; 32]).unwrap();
+    let conn = login(&v, blz);
+    let b = Bank { _dir: dir, v, conn };
+    b.fetch(&[]);
+    b
+}
+
+fn dkb() -> Bank {
+    bank("12030000")
+}
+
+impl Bank {
+    fn fetch(&self, transactions: &[RemoteTransaction]) {
+        let data = FetchResult {
+            accounts: vec![
+                account("giro", AccountKind::Checking),
+                account(DEPOT, AccountKind::Brokerage),
+                account(OTHER_DEPOT, AccountKind::Brokerage),
+            ],
+            transactions: transactions.to_vec(),
+            ..Default::default()
+        };
+        store_fetch(&self.v, ConnectorKind::FinTsGeneric, self.conn, data).unwrap();
+    }
+
+    fn id(&self, name: &str) -> i64 {
+        let accounts = self.v.list_accounts().unwrap();
+        accounts.iter().find(|a| a.name == name).unwrap().id
+    }
+
+    /// Files a statement at `at` and lets a fetch read it.
+    fn file(&self, at: Option<&str>, lines: &[String]) -> i64 {
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let pdf = glyph_pdf(&lines);
+        let account = at.map(|a| self.id(a));
+        let id = {
+            let db = self.v.db().unwrap();
+            let mime = "application/pdf";
+            crate::documents::insert_doc(
+                &db,
+                None,
+                account,
+                "Abrechnung",
+                "abrechnung",
+                mime,
+                "a.pdf",
+                &pdf,
+                "",
+                "",
+            )
+            .unwrap()
+            .unwrap()
+        };
+        self.fetch(&[]);
+        id
+    }
+
+    /// Takes over what `from` has, as a sync between two devices does.
+    fn merge(&self, from: &Bank) {
+        let path = from._dir.join("copy.db").to_string_lossy().to_string();
+        let _ = std::fs::remove_file(&path);
+        from.v.write_snapshot(path.clone()).unwrap();
+        self.v.merge_other_vault(path, vec![8u8; 32]).unwrap();
+    }
+
+    fn drafts(&self, depot: &str) -> Vec<SecurityDraft> {
+        self.v.list_security_drafts(self.id(depot)).unwrap()
+    }
+
+    fn activities(&self, depot: &str) -> Vec<SecurityTransaction> {
+        self.v.list_security_transactions(self.id(depot)).unwrap()
+    }
+
+    fn approve(&self, depot: &str, documents: &[i64]) -> u32 {
+        let ids = documents.to_vec();
+        self.v.approve_security_drafts(self.id(depot), ids).unwrap()
+    }
+
+    fn reject(&self, depot: &str, documents: &[i64]) -> u32 {
+        let ids = documents.to_vec();
+        self.v.reject_security_drafts(self.id(depot), ids).unwrap()
+    }
+}
+
+#[test]
+fn a_savings_plan_purchase_is_read() {
+    let s = read(&purchase(DEPOT, "123456/78.00")).unwrap();
+    assert_eq!(
+        (s.depot.as_str(), s.number.as_str()),
+        (DEPOT, "123456/78.00")
+    );
+    assert_eq!((s.isin.as_str(), s.wkn.as_str()), (ISIN, "A0B1C2"));
+    assert_eq!(s.name, "MUSTERFONDS WORLD ETF REG. SHARES USD ACC. ON");
+    assert_eq!((s.quantity, s.price_cents), (2.5, 400_13));
+    assert_eq!(
+        (s.value_cents, s.fees_cents, s.taxes_cents),
+        (1_000_31, 1_50, 0)
+    );
+    assert_eq!(
+        (s.booking_date.as_str(), s.settlement_date.as_str()),
+        ("2026-10-05", "2026-10-07")
+    );
+    assert_eq!(
+        (s.direction.as_str(), s.booking_text.as_str()),
+        ("buy", "Kauf (Sparplan)")
+    );
+}
+
+#[test]
+fn gross_and_the_taxes_really_withheld_are_read_from_income() {
+    let s = read(&dividend(DEPOT)).unwrap();
+    assert_eq!(
+        (s.value_cents, s.taxes_cents, s.fx_rate),
+        (100_00, 45_55, Some(1.25))
+    );
+    assert_eq!((s.direction.as_str(), s.quantity), ("dividend", 40.0));
+    assert_eq!(
+        (s.booking_date.as_str(), s.settlement_date.as_str()),
+        ("2026-05-12", "2026-05-14")
+    );
+
+    let s = read(&distribution(DEPOT)).unwrap();
+    assert_eq!((s.value_cents, s.taxes_cents, s.fx_rate), (20_10, 0, None));
+    assert_eq!(s.booking_text, "Ausschüttung Investmentfonds");
+}
+
+#[test]
+fn a_statement_in_doubt_is_not_read() {
+    let p = || purchase(DEPOT, "123456/78.00");
+    for lines in [
+        replaced(p(), "1.001,81-", "1.004,81-"),
+        replaced(p(), "Stück 2,5", "Stück 2,6"),
+        replaced(p(), "400,125 EUR", "400,125 USD"),
+        replaced(p(), "Provision", "Storno Provision"),
+        replaced(
+            p(),
+            "Wertpapier Abrechnung Kauf",
+            "Wertpapier Abrechnung Verkauf",
+        ),
+        replaced(dividend(DEPOT), "0,55-", "0,65-"),
+        replaced(
+            distribution(DEPOT),
+            "Ausschüttung Investmentfonds",
+            "Vorabpauschale Investmentfonds",
+        ),
+        // two depots on one statement
+        [p(), vec!["Depotnummer".into(), OTHER_DEPOT.into()]].concat(),
+    ] {
+        assert_eq!(read(&lines), None, "{lines:?}");
+    }
+    // a part is missing
+    for i in 0..p().len() {
+        let mut lines = p();
+        if [
+            "Datum",
+            "06.10.2026",
+            "Handels-/Ausführungsplatz",
+            "Außerbörslich",
+        ]
+        .contains(&lines[i].as_str())
+            || lines[i].starts_with("Ihr ETF")
+            || i == lines.len() - 1
+        {
+            continue;
+        }
+        lines.remove(i);
+        if let Some(s) = read(&lines) {
+            // the name and the column titles are not needed to be sure of the numbers
+            assert_eq!(
+                (s.value_cents, s.fees_cents, s.quantity),
+                (1_000_31, 1_50, 2.5)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_statement_waits_for_approval_and_then_is_an_activity_with_its_booking() {
+    let b = dkb();
+    b.fetch(&[RemoteTransaction {
+        account_ref: "giro".into(),
+        external_id: "b1".into(),
+        booking_date: "2026-10-07".into(),
+        value_date: "2026-10-07".into(),
+        amount_cents: -1_001_81,
+        currency: "EUR".into(),
+        purpose: "Wertpapierkauf".into(),
+        ..Default::default()
+    }]);
+    let doc = b.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    assert!(b.activities(DEPOT).is_empty(), "nothing without approval");
+    let drafts = b.drafts(DEPOT);
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(
+        (drafts[0].document_id, drafts[0].transaction.value_cents),
+        (doc, 1_000_31)
+    );
+
+    assert_eq!(b.approve(DEPOT, &[doc]), 1);
+    assert_eq!(b.approve(DEPOT, &[doc]), 0, "only once");
+    b.fetch(&[]);
+    assert!(b.drafts(DEPOT).is_empty());
+    let list = b.activities(DEPOT);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].direction, SecurityDirection::Buy);
+    assert!(list[0].cash_transaction_id.is_some());
+}
+
+#[test]
+fn the_number_on_the_statement_decides_the_depot() {
+    let b = dkb();
+    // both depots may use the same number for a statement
+    b.file(None, &purchase(DEPOT, "1/1.00"));
+    b.file(Some("giro"), &purchase(OTHER_DEPOT, "1/1.00"));
+    assert_eq!((b.drafts(DEPOT).len(), b.drafts(OTHER_DEPOT).len()), (1, 1));
+    // filed at one depot, naming another
+    b.file(Some(DEPOT), &purchase(OTHER_DEPOT, "2/1.00"));
+    // a depot GiroCrab does not know
+    b.file(None, &purchase("500999999", "3/1.00"));
+    assert_eq!((b.drafts(DEPOT).len(), b.drafts(OTHER_DEPOT).len()), (1, 1));
+}
+
+#[test]
+fn a_depot_in_two_logins_gets_no_draft() {
+    let b = dkb();
+    b.file(None, &purchase(DEPOT, "1/1.00"));
+    assert_eq!(b.drafts(DEPOT).len(), 1);
+    let second = login(&b.v, "12030000");
+    b.v.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, account_number, kind)
+             SELECT ?1, group_id, 'twin', 'twin', '00' || account_number, kind
+               FROM accounts WHERE name = ?2",
+            params![second, DEPOT],
+        )
+        .unwrap();
+    assert!(b.drafts(DEPOT).is_empty());
+}
+
+#[test]
+fn the_same_statement_twice_is_one_draft_and_contradicting_ones_are_none() {
+    let b = dkb();
+    b.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    b.file(
+        None,
+        &[purchase(DEPOT, "1/1.00"), vec!["Kopie".into()]].concat(),
+    );
+    assert_eq!(b.drafts(DEPOT).len(), 1);
+    b.file(
+        None,
+        &replaced(
+            purchase(DEPOT, "1/1.00"),
+            "05.10.2026 09:04:00",
+            "06.10.2026 09:04:00",
+        ),
+    );
+    assert!(b.drafts(DEPOT).is_empty());
+}
+
+#[test]
+fn what_the_bank_lists_itself_is_no_draft() {
+    let b = dkb();
+    // two equal purchases on one day, the bank lists one of them
+    b.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    b.file(Some(DEPOT), &purchase(DEPOT, "2/1.00"));
+    let mut listed = b.drafts(DEPOT)[0].transaction.clone();
+    listed.external_id = "bank-1".into();
+    listed.booking_date = listed.settlement_date.clone();
+    let depot = b.id(DEPOT);
+    upsert(&b.v.db().unwrap(), depot, &listed).unwrap();
+    let left = b.drafts(DEPOT);
+    assert_eq!(left.len(), 1);
+    b.approve(DEPOT, &[left[0].document_id]);
+    assert_eq!(b.activities(DEPOT).len(), 2);
+    assert!(b.drafts(DEPOT).is_empty(), "two purchases, two activities");
+}
+
+#[test]
+fn another_source_may_round_units_or_state_the_net_amount() {
+    let purchase = || purchase(DEPOT, "1/1.00");
+    type Change = fn(&mut SecurityTransaction);
+    let cases: [(Vec<String>, Change, usize); 6] = [
+        (purchase(), |t| t.quantity = 0.0, 0),
+        (purchase(), |t| t.quantity = 2.499, 0),
+        // 1.000,31 and 1,50 in one amount
+        (
+            purchase(),
+            |t| (t.value_cents, t.fees_cents) = (1_001_81, 0),
+            0,
+        ),
+        (
+            dividend(DEPOT),
+            |t| (t.value_cents, t.taxes_cents) = (54_45, 0),
+            0,
+        ),
+        (purchase(), |t| t.value_cents += 1, 1),
+        (purchase(), |t| t.direction = SecurityDirection::Sell, 1),
+    ];
+    for (i, (lines, change, left)) in cases.into_iter().enumerate() {
+        let b = dkb();
+        b.file(Some(DEPOT), &lines);
+        let mut listed = b.drafts(DEPOT)[0].transaction.clone();
+        listed.external_id = "bank-1".into();
+        change(&mut listed);
+        let depot = b.id(DEPOT);
+        upsert(&b.v.db().unwrap(), depot, &listed).unwrap();
+        assert_eq!(b.drafts(DEPOT).len(), left, "case {i}");
+    }
+}
+
+#[test]
+fn a_statement_from_another_device_is_read_after_the_merge() {
+    let (a, b) = (dkb(), dkb());
+    a.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    let done = a.file(None, &dividend(DEPOT));
+    a.approve(DEPOT, &[done]);
+    b.merge(&a);
+    assert_eq!(b.v.list_accounts().unwrap().len(), 3, "the same login");
+    let drafts = b.drafts(DEPOT);
+    assert_eq!(drafts.len(), 1, "the approved one is no draft here either");
+    assert_eq!(drafts[0].transaction.direction, SecurityDirection::Buy);
+    assert_eq!(b.activities(DEPOT).len(), 1);
+}
+
+#[test]
+fn sorting_the_documents_of_another_bank_brings_nothing_back() {
+    let b = dkb();
+    let doc = b.file(None, &purchase(DEPOT, "1/1.00"));
+    b.reject(DEPOT, &[doc]);
+    let other = login(&b.v, "50010517");
+    assert_eq!(b.v.resort_portal_documents(other).unwrap().drafts, 0);
+    b.fetch(&[]);
+    assert!(b.drafts(DEPOT).is_empty());
+}
+
+#[test]
+fn a_rejected_draft_comes_back_only_when_documents_are_sorted_again() {
+    let b = dkb();
+    let doc = b.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    let kept = b.file(Some(DEPOT), &dividend(DEPOT));
+    assert_eq!((b.reject(DEPOT, &[doc]), b.approve(DEPOT, &[kept])), (1, 1));
+    b.fetch(&[]);
+    assert!(b.drafts(DEPOT).is_empty());
+
+    assert_eq!(b.v.resort_portal_documents(b.conn).unwrap().drafts, 1);
+    assert_eq!(b.drafts(DEPOT)[0].document_id, doc);
+    assert_eq!(b.activities(DEPOT).len(), 1, "the approved one stays");
+    // rejected again: gone again, a copy of the document does not bring it back
+    let copy = [purchase(DEPOT, "1/1.00"), vec!["Kopie".into()]].concat();
+    b.file(Some(DEPOT), &copy);
+    b.v.resort_portal_documents(b.conn).unwrap();
+    b.reject(DEPOT, &[doc]);
+    assert!(b.drafts(DEPOT).is_empty());
+    b.v.resort_portal_documents(b.conn).unwrap();
+    assert_eq!(b.approve(DEPOT, &[doc]), 1);
+    assert_eq!(b.activities(DEPOT).len(), 2);
+}
+
+#[test]
+fn a_deleted_document_takes_its_draft_but_not_the_activity() {
+    let b = dkb();
+    let open = b.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    let done = b.file(Some(DEPOT), &dividend(DEPOT));
+    b.approve(DEPOT, &[done]);
+    for doc in [open, done] {
+        b.v.delete_document(doc).unwrap();
+    }
+    assert!(b.drafts(DEPOT).is_empty());
+    assert_eq!(b.activities(DEPOT).len(), 1);
+    let left: i64 =
+        b.v.db()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM settings WHERE key LIKE 'doc.depot_activity.%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn other_banks_with_the_same_print_service_are_not_read() {
+    let b = bank("50010517");
+    b.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    assert!(b.drafts(DEPOT).is_empty());
+    assert_eq!(b.v.resort_portal_documents(b.conn).unwrap().drafts, 0);
+}
+
+#[test]
+fn statements_an_older_version_stored_are_read_when_the_vault_opens() {
+    let b = dkb();
+    b.file(Some(DEPOT), &purchase(DEPOT, "1/1.00"));
+    let db = b.v.db().unwrap();
+    db.execute_batch(
+        "DELETE FROM settings WHERE key LIKE 'doc.depot_activity.%';
+         UPDATE settings SET value = '3' WHERE key = 'activities.version'",
+    )
+    .unwrap();
+    crate::connectors::derive_stored_activities(&db).unwrap();
+    drop(db);
+    assert_eq!(b.drafts(DEPOT).len(), 1);
+}

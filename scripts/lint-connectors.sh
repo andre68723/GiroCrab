@@ -17,6 +17,7 @@ allowlist = {
     "capabilities_export",  # Export von Bank-Faehigkeiten fuer GitHub-Issues, kein eigener Konnektor
     "sparkasse_postfach",  # e-Postfach-Fallback neben FinTS (#2633), kein eigener Konnektor
     "depot_split",  # Trennung von Verrechnungskonto und Depot beim Speichern (#2997), kein eigener Konnektor
+    "depot_documents",  # Vorschlaege fuer Depot-Aktivitaeten aus PDF-Abrechnungen (#2250), kein eigener Konnektor
     "distribution_credits",  # Ausschuettungen aus Gutschriften des Verrechnungskontos, kein eigener Konnektor
 }
 

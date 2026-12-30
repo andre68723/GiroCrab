@@ -1,0 +1,437 @@
+//! Depot activity a bank only states in its PDF statements (#2250).
+//!
+//! [`read_new`] reads each stored PDF of such a login once and remembers what it says. It becomes a
+//! draft ([`drafts`]): the user approves it, which makes it an activity of the depot, or rejects it.
+//! Nothing is entered without that approval.
+//!
+//! A draft is the document itself plus the facts read from it, so it goes with the document. The
+//! decision is a row in `security_transactions` under [`Statement::external_id`]: a live one
+//! (approved) or a deleted one (rejected). It therefore reaches the user's other devices, which read
+//! the same document for themselves.
+//!
+//! When in doubt there is no draft: a missing one is visible, a wrong one is easily approved.
+
+mod dkb;
+
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::error::CoreResult;
+use crate::models::{ConnectorKind, SecurityDirection, SecurityDraft, SecurityTransaction};
+use crate::security_transactions::{link_cash_bookings, upsert, withdraw};
+
+/// `external_id` prefix of approved and rejected activities. No other code writes them.
+const ID_PREFIX: &str = "beleg:";
+/// Setting per document: what was read from it. Goes with the document (`documents::remove_stored`).
+pub(crate) const READ_KEY: &str = "doc.depot_activity.";
+/// Raise it when a parser learns something: every document is read again.
+const READ_VERSION: u32 = 1;
+
+/// How one bank words its statements. A bank gets a parser only with real, anonymised examples.
+struct StatementRule {
+    /// Names the bank in [`Statement::external_id`].
+    bank: &'static str,
+    /// The activity in the text of a PDF (white space collapsed), `None` unless every part is there
+    /// and the amounts add up.
+    parse: fn(text: &str) -> Option<Statement>,
+}
+
+/// What a statement says.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Statement {
+    /// The bank's own number of the order or payment.
+    number: String,
+    depot: String,
+    direction: String,
+    booking_date: String,
+    settlement_date: String,
+    isin: String,
+    wkn: String,
+    name: String,
+    quantity: f64,
+    price_cents: i64,
+    value_cents: i64,
+    fees_cents: i64,
+    taxes_cents: i64,
+    fx_rate: Option<f64>,
+    booking_text: String,
+}
+
+/// The stored result of reading one document.
+#[derive(Serialize, Deserialize)]
+struct Read {
+    version: u32,
+    /// Size of the file it was read from: another file under this id is read again.
+    size: i64,
+    statement: Option<Statement>,
+    /// Offered again although it was rejected ([`read_again`]).
+    #[serde(default)]
+    again: bool,
+}
+
+impl Statement {
+    fn external_id(&self, rule: &StatementRule) -> String {
+        format!("{ID_PREFIX}{}:{}", rule.bank, self.number)
+    }
+
+    fn transaction(&self, external_id: String, name: Option<String>) -> SecurityTransaction {
+        SecurityTransaction {
+            external_id,
+            booking_date: self.booking_date.clone(),
+            settlement_date: self.settlement_date.clone(),
+            isin: self.isin.clone(),
+            wkn: self.wkn.clone(),
+            name: name.unwrap_or_else(|| self.name.clone()),
+            direction: SecurityDirection::from_db(&self.direction),
+            quantity: self.quantity,
+            price_cents: self.price_cents,
+            currency: "EUR".into(),
+            value_cents: self.value_cents,
+            fees_cents: self.fees_cents,
+            taxes_cents: self.taxes_cents,
+            fx_rate: self.fx_rate,
+            booking_text: self.booking_text.clone(),
+            ..Default::default()
+        }
+    }
+}
+
+/// The rule of a login; `None` for every bank without examples.
+fn rule_for(connector: &str) -> Option<StatementRule> {
+    match ConnectorKind::fints_blz(connector) {
+        Some(super::fints::mailbox::DKB_BLZ) => Some(dkb::RULE),
+        _ => None,
+    }
+}
+
+/// Without the leading zeros a bank may or may not print.
+fn bare(number: &str) -> &str {
+    number.trim().trim_start_matches('0')
+}
+
+fn connector_of(conn: &Connection, connection_id: i64) -> CoreResult<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT connector FROM bank_connections WHERE id = ?1 AND deleted_ms IS NULL",
+            [connection_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Reads the PDFs of a login that were not read yet, also those filed at no account: a statement
+/// names its depot. Running it again reads nothing twice.
+pub(super) fn read_new(conn: &Connection, connection_id: i64) -> CoreResult<()> {
+    let rule = connector_of(conn, connection_id)?.and_then(|c| rule_for(&c));
+    let Some(rule) = rule else {
+        return Ok(());
+    };
+    let has_depot: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM accounts
+                        WHERE connection_id = ?1 AND kind = 'brokerage' AND deleted_ms IS NULL)",
+        [connection_id],
+        |r| r.get(0),
+    )?;
+    if !has_depot {
+        return Ok(());
+    }
+    let documents: Vec<(i64, i64, Option<String>)> = conn
+        .prepare(
+            "SELECT d.id, length(d.pdf_bytes), s.value
+               FROM booking_documents d
+               LEFT JOIN accounts a ON a.id = d.account_id
+               LEFT JOIN settings s ON s.key = ?2 || d.id
+              WHERE d.mime_type = 'application/pdf'
+                AND (d.account_id IS NULL OR a.connection_id = ?1)",
+        )?
+        .query_map(params![connection_id, READ_KEY], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut pdf = conn.prepare("SELECT pdf_bytes FROM booking_documents WHERE id = ?1")?;
+    for (id, size, stored) in documents {
+        let stored = stored.and_then(|s| serde_json::from_str::<Read>(&s).ok());
+        if stored
+            .as_ref()
+            .is_some_and(|r| r.version == READ_VERSION && r.size == size)
+        {
+            continue;
+        }
+        let bytes: Vec<u8> = pdf.query_row([id], |r| r.get(0))?;
+        let text = crate::pdf_text::extract(&bytes);
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let read = Read {
+            version: READ_VERSION,
+            size,
+            statement: (rule.parse)(&text),
+            again: stored.is_some_and(|r| r.again),
+        };
+        save(conn, id, &read)?;
+    }
+    Ok(())
+}
+
+/// [`read_new`] for every login, after a merge: a document from another device comes without what
+/// was read from it there.
+pub(crate) fn read_merged(conn: &Connection) -> CoreResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    let logins: Vec<i64> = tx
+        .prepare("SELECT id FROM bank_connections WHERE deleted_ms IS NULL")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for login in logins {
+        read_new(&tx, login)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn save(conn: &Connection, document_id: i64, read: &Read) -> CoreResult<()> {
+    conn.prepare_cached(
+        "INSERT INTO settings(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    )?
+    .execute(params![
+        format!("{READ_KEY}{document_id}"),
+        serde_json::to_string(read)?
+    ])?;
+    Ok(())
+}
+
+/// The user's "Dokumente neu einsortieren": every document of the login is read again, and what
+/// was rejected is offered once more. Approved activities stay. Returns the number of drafts.
+pub(crate) fn read_again(conn: &Connection, connection_id: i64) -> CoreResult<u32> {
+    // a document at no account may belong to another bank: its decisions stay
+    if connector_of(conn, connection_id)?
+        .and_then(|c| rule_for(&c))
+        .is_none()
+    {
+        return Ok(0);
+    }
+    let documents: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT d.id, s.value FROM booking_documents d
+               JOIN settings s ON s.key = ?2 || d.id
+               LEFT JOIN accounts a ON a.id = d.account_id
+              WHERE d.account_id IS NULL OR a.connection_id = ?1",
+        )?
+        .query_map(params![connection_id, READ_KEY], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    for (id, value) in documents {
+        if let Ok(mut read) = serde_json::from_str::<Read>(&value) {
+            (read.version, read.again) = (0, true);
+            save(conn, id, &read)?;
+        }
+    }
+    read_new(conn, connection_id)?;
+    let depots: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM accounts
+              WHERE connection_id = ?1 AND kind = 'brokerage' AND deleted_ms IS NULL",
+        )?
+        .query_map([connection_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut n = 0;
+    for depot in depots {
+        n += drafts(conn, depot)?.len() as u32;
+    }
+    Ok(n)
+}
+
+/// What the documents of `depot` say and the user has not decided on, newest first.
+pub(crate) fn drafts(conn: &Connection, depot: i64) -> CoreResult<Vec<SecurityDraft>> {
+    let own: Option<(i64, String, String)> = conn
+        .query_row(
+            "SELECT c.id, c.connector, a.account_number
+               FROM accounts a JOIN bank_connections c ON c.id = a.connection_id
+              WHERE a.id = ?1 AND a.kind = 'brokerage' AND a.deleted_ms IS NULL
+                AND c.deleted_ms IS NULL",
+            [depot],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((connection, connector, number)) = own else {
+        return Ok(Vec::new());
+    };
+    let Some(rule) = rule_for(&connector) else {
+        return Ok(Vec::new());
+    };
+    // a depot listed twice (two logins): nobody can say which one the document means
+    let same_number = conn
+        .prepare(
+            "SELECT a.account_number FROM accounts a JOIN bank_connections c ON c.id = a.connection_id
+              WHERE c.connector = ?1 AND a.kind = 'brokerage'
+                AND a.deleted_ms IS NULL AND c.deleted_ms IS NULL",
+        )?
+        .query_map([&connector], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?
+        .iter()
+        .filter(|n| bare(n) == bare(&number))
+        .count();
+    if bare(&number).is_empty() || same_number != 1 {
+        return Ok(Vec::new());
+    }
+
+    let mut decided: HashMap<String, bool> = HashMap::new();
+    // what the bank lists itself, or another rule derived
+    let mut listed = crate::security_transactions::list(conn, depot)?;
+    listed.retain(|t| !t.external_id.starts_with(ID_PREFIX));
+    let mut rows = conn.prepare(
+        "SELECT external_id, deleted_ms IS NULL FROM security_transactions
+          WHERE account_id = ?1 AND substr(external_id, 1, length(?2)) = ?2",
+    )?;
+    for row in rows.query_map(params![depot, ID_PREFIX], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (id, live) = row?;
+        decided.insert(id, live);
+    }
+
+    // a document filed at another depot contradicts the number it names
+    let documents: Vec<(i64, String, String)> = conn
+        .prepare(
+            "SELECT d.id, d.title, s.value FROM booking_documents d
+               JOIN settings s ON s.key = ?2 || d.id
+               LEFT JOIN accounts a ON a.id = d.account_id
+              WHERE d.account_id IS NULL OR d.account_id = ?3
+                 OR (a.connection_id = ?1 AND a.kind != 'brokerage')
+              ORDER BY d.id",
+        )?
+        .query_map(params![connection, READ_KEY, depot], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut found: Vec<(i64, String, Statement)> = Vec::new();
+    // two documents with one number and different content: neither can be trusted
+    let mut contradicted: HashSet<String> = HashSet::new();
+    for (id, title, value) in documents {
+        let Some(read) = serde_json::from_str::<Read>(&value).ok() else {
+            continue;
+        };
+        let Some(statement) = read.statement else {
+            continue;
+        };
+        if bare(&statement.depot) != bare(&number) {
+            continue;
+        }
+        match decided.get(&statement.external_id(&rule)) {
+            Some(true) => continue,
+            Some(false) if !read.again => continue,
+            _ => {}
+        }
+        match found.iter().find(|(_, _, s)| s.number == statement.number) {
+            Some((_, _, first)) if *first == statement => {}
+            Some(_) => {
+                contradicted.insert(statement.number);
+            }
+            None => found.push((id, title, statement)),
+        }
+    }
+    found.retain(|(_, _, s)| !contradicted.contains(&s.number));
+
+    let mut held = conn.prepare(
+        "SELECT name FROM holdings WHERE account_id = ?1 AND isin = ?2 AND name != '' LIMIT 1",
+    )?;
+    let mut out = Vec::new();
+    // Each listed activity stands for one statement: two equal savings plans on a day are two.
+    for (document_id, document_title, statement) in found {
+        let name = held
+            .query_row(params![depot, statement.isin], |r| r.get(0))
+            .optional()?;
+        let transaction = statement.transaction(statement.external_id(&rule), name);
+        if let Some(i) = listed.iter().position(|l| same_event(&transaction, l)) {
+            listed.swap_remove(i);
+            continue;
+        }
+        out.push(SecurityDraft {
+            document_id,
+            document_title,
+            transaction,
+        });
+    }
+    out.sort_by(|a, b| {
+        (&b.transaction.booking_date, b.document_id)
+            .cmp(&(&a.transaction.booking_date, a.document_id))
+    });
+    Ok(out)
+}
+
+/// The same trade or payment, told by two sources: they may use the trade day or the value date,
+/// state the amount before or after fees and taxes, and round the units or leave them out. So units
+/// do not count: two purchases of one security for the same amount on one day are told apart by
+/// their number only.
+fn same_event(a: &SecurityTransaction, b: &SecurityTransaction) -> bool {
+    let days = [&b.booking_date, &b.settlement_date];
+    a.isin == b.isin
+        && a.direction == b.direction
+        && (a.value_cents == b.value_cents
+            || net_cents(a) == net_cents(b)
+            || net_cents(a) == b.value_cents)
+        && [&a.booking_date, &a.settlement_date]
+            .iter()
+            .any(|d| !d.is_empty() && days.contains(d))
+}
+
+/// What was paid or received in the end.
+fn net_cents(t: &SecurityTransaction) -> i64 {
+    let costs = t.fees_cents + t.taxes_cents;
+    match t.direction {
+        SecurityDirection::Buy => t.value_cents + costs + t.accrued_interest_cents,
+        _ => t.value_cents - costs + t.accrued_interest_cents,
+    }
+}
+
+/// Turns the drafts of `documents` into activities of `depot` (`approve`), or puts them aside.
+/// What is no draft (any more) is left out. Returns how many there were.
+pub(crate) fn decide(
+    conn: &Connection,
+    depot: i64,
+    documents: &[i64],
+    approve: bool,
+) -> CoreResult<u32> {
+    let mut n = 0;
+    for draft in drafts(conn, depot)? {
+        if !documents.contains(&draft.document_id) {
+            continue;
+        }
+        upsert(conn, depot, &draft.transaction)?;
+        if !approve {
+            withdraw(conn, depot, &draft.transaction.external_id)?;
+            forget_again(conn, draft.document_id)?;
+        }
+        n += 1;
+    }
+    if approve && n > 0 {
+        link_cash_bookings(conn)?;
+    }
+    Ok(n)
+}
+
+/// Ends the second offer of [`read_again`], also for a copy of the document.
+fn forget_again(conn: &Connection, document_id: i64) -> CoreResult<()> {
+    let stored: Vec<(String, String)> = conn
+        .prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1")?
+        .query_map([READ_KEY], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut reads: Vec<(i64, Read)> = stored
+        .iter()
+        .filter_map(|(key, value)| {
+            let id = key[READ_KEY.len()..].parse().ok()?;
+            Some((id, serde_json::from_str(value).ok()?))
+        })
+        .collect();
+    let rejected = reads.iter().find(|(id, _)| *id == document_id);
+    let rejected = rejected.and_then(|(_, r)| r.statement.clone());
+    for (id, read) in &mut reads {
+        if read.again && read.statement == rejected {
+            read.again = false;
+            save(conn, *id, read)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

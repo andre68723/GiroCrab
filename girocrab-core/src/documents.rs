@@ -224,10 +224,11 @@ fn remove_stored(conn: &Connection, ids: &[i64]) -> CoreResult<()> {
             .optional()?;
         conn.execute("DELETE FROM booking_documents WHERE id = ?1", [doc_id])?;
         conn.execute(
-            "DELETE FROM settings WHERE key IN (?1, ?2)",
+            "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
             params![
                 format!("doc.unlinked.{doc_id}"),
-                format!("doc.match_days.{doc_id}")
+                format!("doc.match_days.{doc_id}"),
+                format!("{}{doc_id}", crate::connectors::depot_documents::READ_KEY)
             ],
         )?;
         if let Some(source) = source {

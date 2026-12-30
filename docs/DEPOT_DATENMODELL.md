@@ -74,6 +74,16 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
   Ausschüttungen, Steuern und Honorar, siehe `docs/quirion-connector.md`.
 - **Aus Wiederanlagen abgeleitete Ausschüttungen von FNZ** (`external_id` endet auf `:ertrag`): Der Kauf bleibt, die
   Ausschüttung steht daneben, siehe `docs/fnz-connector.md`.
+- **Aus Belegen übernommene Aktivitäten der DKB** (`external_id` beginnt mit `beleg:`): FinTS liefert dort nur Bestände,
+  Käufe und Erträge stehen nur in den PDF-Abrechnungen. `connectors/depot_documents.rs` liest jeden Beleg einmal
+  (Einstellung `doc.depot_activity.<Beleg>`, geht mit dem Beleg) und macht daraus einen Vorschlag. Erst die Freigabe
+  schreibt eine Zeile (`approve_security_drafts`); ein verworfener Vorschlag steht als gelöschte Zeile, damit die
+  Entscheidung andere Geräte erreicht. Gelesen werden Käufe, Fonds-Ausschüttungen und Dividenden, und nur, wenn alle
+  Angaben da sind und die Beträge aufgehen. Die Depotnummer im Beleg muss genau ein Depot treffen. Was die Bank schon
+  als Aktivität führt, wird nicht vorgeschlagen; verglichen werden ISIN, Richtung, Tag und Betrag (brutto oder netto).
+  Der Vergleich gilt nur vor der Freigabe: Für die DKB schreibt heute kein anderer Weg Aktivitäten. Ein Konnektor, der
+  sie dort künftig liefert, muss bereits übernommene Zeilen (`beleg:`) selbst ablösen.
+  Belege, die der Abgleich bringt, liest jedes Gerät gleich danach selbst.
 - **Trade Republic**: Die Richtung kommt aus dem Ereignis der Umsatzzeile, nicht aus dem Namen des Wertpapiers.
   `trade_republic::repair_directions` berichtigt ältere Zeilen aus `booking_text`.
 - Alle Ableitungen und die Berichtigung laufen bei jedem Abruf und einmal je Regelstand beim Öffnen oder Wiederherstellen des
@@ -101,7 +111,7 @@ aktuelle Gesamtwert des Kontos. Die historischen Werte stehen getrennt davon in 
 | Daten | Schreibt | Liest |
 |---|---|---|
 | `holdings` | `connectors/persist.rs` (`store_fetch`), Datenbank-Importer (`importers/`) | Depotansicht, Vermögen, Klassifizierung |
-| `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf), `connectors/distribution_credits.rs`, `connectors/quirion/activities.rs`, `connectors/fnz/reinvestments.rs`; ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
+| `security_transactions` | `connectors/persist.rs` (`security_transactions::upsert` beim Abruf), `connectors/distribution_credits.rs`, `connectors/quirion/activities.rs`, `connectors/fnz/reinvestments.rs`, `connectors/depot_documents.rs` (nach Freigabe); ein Import schreibt keine Umsätze | Aktivitäten im Depot, Kennzahlen |
 | `security_classifications` | `set_asset_class_override`, `set_instrument_override` (Kontextmenü) | Zusammensetzung (`classified_assets`) |
 
 ## Tickersymbole (`security_symbols`, Schritt 76)

@@ -69,7 +69,6 @@ pub mod opening_balance;
 pub mod partner_sync;
 pub mod payday_periods;
 pub mod payment_input;
-#[cfg_attr(not(test), allow(dead_code))] // first used by the depot statements (#2250)
 mod pdf_text;
 pub mod planned;
 pub mod planning;

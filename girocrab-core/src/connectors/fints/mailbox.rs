@@ -21,7 +21,7 @@ use crate::i18n::{tr, trf};
 /// `source_url` prefix of mailbox documents, followed by `<account>:<document id>`.
 pub(crate) const SOURCE_PREFIX: &str = "fints:hkkaa:";
 /// The one bank whose HKEKP statements come from the mailbox instead.
-const DKB_BLZ: &str = "12030000";
+pub(crate) const DKB_BLZ: &str = "12030000";
 /// Documents per fetch the user started; the rest waits for the next one.
 pub(super) const MAX_PER_FETCH: usize = 50;
 /// The weekly fetch only takes recent documents, and few of them.

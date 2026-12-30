@@ -209,6 +209,8 @@ impl Vault {
             let _ = crate::sync_merge::twins::fold_twins(&conn);
             // … and card holds an older build turned into bookings on a switch (#1134)
             let _ = super::connections::drop_switched_holds(&conn);
+            // … and depot statements that came without what they say (#2250)
+            let _ = crate::connectors::depot_documents::read_merged(&conn);
             // linked receipts the merge took over and those a fold moved
             // after it, each once (best effort, like the folds)
             if let Ok(n) = crate::document_links::changed_since(&conn, &links_before) {

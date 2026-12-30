@@ -82,6 +82,7 @@ pub(crate) mod account_selection;
 pub use account_selection::{ConnectionAccountChoice, ConnectionAccountSelectionSnapshot};
 pub(crate) mod capabilities_export;
 mod catalog;
+pub(crate) mod depot_documents;
 mod depot_split;
 mod distribution_credits;
 pub(crate) mod history;
@@ -106,13 +107,14 @@ pub use types::*;
 const ACTIVITIES_KEY: &str = "activities.version";
 /// Raise it when a rule learns something older bookings hold as well, and name it in
 /// [`activities_since`] for the logins concerned.
-const ACTIVITIES_VERSION: i64 = 3;
+const ACTIVITIES_VERSION: i64 = 4;
 
 /// The version that last changed the rules of a connector.
 fn activities_since(kind: ConnectorKind) -> i64 {
     match kind {
         ConnectorKind::Fnz => 2,
         ConnectorKind::TradeRepublic => 3,
+        ConnectorKind::FinTsGeneric => 4,
         _ => 1,
     }
 }
@@ -128,6 +130,10 @@ fn derive_activities(
         ConnectorKind::Quirion => quirion::activities::derive(conn, connection_id),
         ConnectorKind::Fnz => fnz::reinvestments::derive(conn, connection_id),
         ConnectorKind::TradeRepublic => trade_republic::repair_directions(conn, connection_id),
+        ConnectorKind::FinTsGeneric => {
+            depot_documents::read_new(conn, connection_id)?;
+            distribution_credits::derive(conn, connection_id, kind)
+        }
         _ => distribution_credits::derive(conn, connection_id, kind),
     }
 }

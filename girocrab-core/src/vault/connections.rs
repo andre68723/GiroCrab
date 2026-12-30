@@ -17,6 +17,10 @@ use crate::vault::Vault;
 pub struct DocumentResortResult {
     pub resorted: u32,
     pub linked: u32,
+    /// Depot activities read from the PDFs that wait for approval (#2250).
+    #[uniffi(default = 0)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub drafts: u32,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -802,8 +806,13 @@ impl Vault {
             Some(key) => crate::connectors::document_resort::resort(&tx, connection_id, &key)?,
             None => (0, 0),
         };
+        let drafts = crate::connectors::depot_documents::read_again(&tx, connection_id)?;
         tx.commit()?;
-        Ok(DocumentResortResult { resorted, linked })
+        Ok(DocumentResortResult {
+            resorted,
+            linked,
+            drafts,
+        })
     }
 
     /// Clears the Trade Republic history cursors so the next sync starts from the beginning.

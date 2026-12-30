@@ -883,6 +883,31 @@ impl Vault {
         crate::security_transactions::list(&db, account_id)
     }
 
+    /// Activities the bank's PDF statements of a depot state and the user has not decided on
+    /// (#2250), newest first. Empty for banks whose statements are not read.
+    pub fn list_security_drafts(&self, account_id: i64) -> Result<Vec<SecurityDraft>, CoreError> {
+        crate::connectors::depot_documents::drafts(&*self.db()?, account_id)
+    }
+
+    /// Makes the drafts read from `document_ids` activities of the depot. Returns how many.
+    pub fn approve_security_drafts(
+        &self,
+        account_id: i64,
+        document_ids: Vec<i64>,
+    ) -> Result<u32, CoreError> {
+        self.decide_security_drafts(account_id, &document_ids, true)
+    }
+
+    /// Puts the drafts read from `document_ids` aside; "Dokumente neu einsortieren" brings them
+    /// back. Returns how many.
+    pub fn reject_security_drafts(
+        &self,
+        account_id: i64,
+        document_ids: Vec<i64>,
+    ) -> Result<u32, CoreError> {
+        self.decide_security_drafts(account_id, &document_ids, false)
+    }
+
     // ---------------------------------------------------------------- accounts
 
     pub fn list_accounts(&self) -> Result<Vec<Account>, CoreError> {
@@ -892,6 +917,19 @@ impl Vault {
 }
 
 impl Vault {
+    fn decide_security_drafts(
+        &self,
+        account_id: i64,
+        document_ids: &[i64],
+        approve: bool,
+    ) -> Result<u32, CoreError> {
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let n = crate::connectors::depot_documents::decide(&tx, account_id, document_ids, approve)?;
+        tx.commit()?;
+        Ok(n)
+    }
+
     pub(crate) fn list_accounts_locked(
         db: &rusqlite::Connection,
     ) -> Result<Vec<Account>, CoreError> {

@@ -472,6 +472,17 @@ pub struct SecurityTransaction {
     pub net_only: bool,
 }
 
+/// An activity a bank statement (PDF) states and the user has not approved yet (#2250).
+#[derive(Debug, Clone, uniffi::Record)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SecurityDraft {
+    /// The document it was read from; also names the draft in `approve_security_drafts`.
+    pub document_id: i64,
+    pub document_title: String,
+    /// What approving it stores; `id` and `account_id` are 0.
+    pub transaction: SecurityTransaction,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Account {
