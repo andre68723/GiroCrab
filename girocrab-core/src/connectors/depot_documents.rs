@@ -18,8 +18,11 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::error::CoreResult;
-use crate::models::{ConnectorKind, SecurityDirection, SecurityDraft, SecurityTransaction};
+use crate::error::{CoreError, CoreResult};
+use crate::i18n::tr;
+use crate::models::{
+    ConnectorKind, SecurityDirection, SecurityDraft, SecurityTransaction, StatementImport,
+};
 use crate::security_transactions::{link_cash_bookings, upsert, withdraw};
 
 /// `external_id` prefix of approved and rejected activities. No other code writes them.
@@ -36,6 +39,13 @@ struct StatementRule {
     /// The activity in the text of a PDF (white space collapsed), `None` unless every part is there
     /// and the amounts add up.
     parse: fn(text: &str) -> Option<Statement>,
+}
+
+impl StatementRule {
+    fn read(&self, pdf: &[u8]) -> Option<Statement> {
+        let text = crate::pdf_text::extract(pdf);
+        (self.parse)(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
 }
 
 /// What a statement says.
@@ -160,12 +170,10 @@ pub(super) fn read_new(conn: &Connection, connection_id: i64) -> CoreResult<()> 
             continue;
         }
         let bytes: Vec<u8> = pdf.query_row([id], |r| r.get(0))?;
-        let text = crate::pdf_text::extract(&bytes);
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let read = Read {
             version: READ_VERSION,
             size,
-            statement: (rule.parse)(&text),
+            statement: rule.read(&bytes),
             again: stored.is_some_and(|r| r.again),
         };
         save(conn, id, &read)?;
@@ -409,19 +417,150 @@ pub(crate) fn decide(
     Ok(n)
 }
 
-/// Ends the second offer of [`read_again`], also for a copy of the document.
-fn forget_again(conn: &Connection, document_id: i64) -> CoreResult<()> {
+/// Stores a PDF the user picked at `depot` and reads it at once. It is filed at the depot of the
+/// login it names, at `depot` when it names none of them.
+pub(crate) fn import(
+    conn: &Connection,
+    depot: i64,
+    file_name: &str,
+    pdf: &[u8],
+) -> CoreResult<StatementImport> {
+    let login = connector_of_account(conn, depot)?;
+    let Some((login, rule)) = login.and_then(|(id, c)| Some((id, rule_for(&c)?))) else {
+        return Err(CoreError::invalid(tr(
+            "Für dieses Depot liest GiroCrab keine Belege.",
+        )));
+    };
+    if !pdf.starts_with(b"%PDF") {
+        return Err(CoreError::invalid(tr("Die Datei ist kein PDF.")));
+    }
+    let statement = rule.read(pdf);
+    let mut named_depot = None;
+    if let Some(s) = &statement {
+        let named: Vec<i64> = conn
+            .prepare(
+                "SELECT id, account_number FROM accounts
+                  WHERE connection_id = ?1 AND kind = 'brokerage' AND deleted_ms IS NULL",
+            )?
+            .query_map([login], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, number)| bare(number) == bare(&s.depot))
+            .map(|(id, _)| id)
+            .collect();
+        if let [only] = named[..] {
+            named_depot = Some(only);
+        }
+    }
+    let at = named_depot.unwrap_or(depot);
+    let external_id = statement.as_ref().map(|s| s.external_id(&rule));
+    let offered = || -> CoreResult<bool> {
+        let all = drafts(conn, at)?;
+        Ok(all
+            .iter()
+            .any(|d| Some(&d.transaction.external_id) == external_id.as_ref()))
+    };
+    let result = |new_draft: bool, otherwise| match new_draft {
+        true if at == depot => StatementImport::Draft,
+        true => StatementImport::OtherDepot,
+        false => otherwise,
+    };
+    if let Some(document) = crate::documents::same_file(conn, pdf)? {
+        let before = offered()?;
+        // filed at another depot than it names, it would never be offered
+        if let Some(named) = named_depot
+            && filed_at_another_depot(conn, document, named)?
+        {
+            crate::documents::move_to_account(conn, document, Some(named))?;
+        }
+        // added elsewhere in the app, maybe not read yet
+        read_new(conn, login)?;
+        return Ok(result(
+            !before && offered()?,
+            StatementImport::AlreadyStored,
+        ));
+    }
+    let today = crate::dates::today_iso();
+    let document = crate::documents::insert_doc(
+        conn,
+        None,
+        Some(at),
+        &crate::documents::title_from_file(file_name),
+        "beleg",
+        "application/pdf",
+        file_name,
+        pdf,
+        "",
+        statement.as_ref().map_or(&today, |s| &s.booking_date),
+    )?;
+    let Some(document) = document else {
+        return Ok(StatementImport::AlreadyStored);
+    };
+    // added by hand: the user knows it
+    crate::documents::mark_seen(conn, &[document], true)?;
+    // Rejected earlier and its document deleted since: adding it asks once more. A copy of a
+    // document that is still there changes nothing.
+    let rejected: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM security_transactions
+                        WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NOT NULL)",
+        params![at, external_id],
+        |r| r.get(0),
+    )?;
+    let again = rejected
+        && !reads(conn)?.iter().any(|(_, read)| {
+            let told = read.statement.as_ref().zip(statement.as_ref());
+            told.is_some_and(|(a, b)| a.number == b.number && bare(&a.depot) == bare(&b.depot))
+        });
+    let read = Read {
+        version: READ_VERSION,
+        size: pdf.len() as i64,
+        statement,
+        again,
+    };
+    save(conn, document, &read)?;
+    let new_draft = drafts(conn, at)?.iter().any(|d| d.document_id == document);
+    Ok(result(new_draft, StatementImport::NoDraft))
+}
+
+fn filed_at_another_depot(conn: &Connection, document: i64, depot: i64) -> CoreResult<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM booking_documents d JOIN accounts a ON a.id = d.account_id
+                        WHERE d.id = ?1 AND a.kind = 'brokerage' AND a.id != ?2)",
+        [document, depot],
+        |r| r.get(0),
+    )?)
+}
+
+/// The login of a depot and its connector.
+fn connector_of_account(conn: &Connection, depot: i64) -> CoreResult<Option<(i64, String)>> {
+    Ok(conn
+        .query_row(
+            "SELECT c.id, c.connector FROM accounts a JOIN bank_connections c ON c.id = a.connection_id
+              WHERE a.id = ?1 AND a.kind = 'brokerage' AND a.deleted_ms IS NULL AND c.deleted_ms IS NULL",
+            [depot],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// What was read from every stored document.
+fn reads(conn: &Connection) -> CoreResult<Vec<(i64, Read)>> {
     let stored: Vec<(String, String)> = conn
         .prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1")?
         .query_map([READ_KEY], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
-    let mut reads: Vec<(i64, Read)> = stored
+    Ok(stored
         .iter()
         .filter_map(|(key, value)| {
             let id = key[READ_KEY.len()..].parse().ok()?;
             Some((id, serde_json::from_str(value).ok()?))
         })
-        .collect();
+        .collect())
+}
+
+/// Ends the second offer of [`read_again`], also for a copy of the document.
+fn forget_again(conn: &Connection, document_id: i64) -> CoreResult<()> {
+    let mut reads = reads(conn)?;
     let rejected = reads.iter().find(|(id, _)| *id == document_id);
     let rejected = rejected.and_then(|(_, r)| r.statement.clone());
     for (id, read) in &mut reads {

@@ -1140,6 +1140,88 @@
         }
       }
     },
+    "%lld Belege ohne Vorschlag" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Beleg ohne Vorschlag"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Belege ohne Vorschlag"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld document without a suggestion"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld documents without a suggestion"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld Belege schon vorhanden" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Beleg schon vorhanden"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Belege schon vorhanden"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld document already stored"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld documents already stored"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld Belege werden unwiderruflich gelöscht." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2011,6 +2093,47 @@
         }
       }
     },
+    "%lld Vorschläge bei einem anderen Depot" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Vorschlag bei einem anderen Depot"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Vorschläge bei einem anderen Depot"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld suggestion in another securities account"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld suggestions in another securities account"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld Vorschläge für Depot-Aktivitäten" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2589,6 +2712,47 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%lld new Postbox documents"
+          }
+        }
+      }
+    },
+    "%lld neue Vorschläge" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neuer Vorschlag"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neue Vorschläge"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld new suggestion"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld new suggestions"
+                }
+              }
+            }
           }
         }
       }
@@ -10445,6 +10609,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Show the documents of one account"
+          }
+        }
+      }
+    },
+    "Belege importieren …" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import Documents …"
           }
         }
       }
@@ -36073,6 +36248,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Save PDF%@"
+          }
+        }
+      }
+    },
+    "PDF-Abrechnungen auswählen. GiroCrab speichert sie bei diesem Depot und schlägt daraus Aktivitäten vor." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose PDF statements. GiroCrab stores them with this securities account and suggests activities from them."
           }
         }
       }

@@ -1,6 +1,34 @@
 import SwiftUI
 import GiroCrabCore
 
+extension BankConnection {
+    /// The bank states depot activities only in PDFs, which the core reads (`depot_documents::rule_for`): DKB via FinTS.
+    var readsDepotStatements: Bool { connector == .finTsGeneric && bankCode == "12030000" }
+}
+
+/// Above the suggestions of a depot whose statements are read: adds PDFs.
+/// Also there without any suggestion or activity.
+struct DepotStatementsBar: View {
+    let busy: Bool
+    let add: ([URL]) -> Void
+    let failed: (Error) -> Void
+    @State private var picking = false
+
+    var body: some View {
+        Button { picking = true } label: { Label("Belege importieren …", systemImage: "plus.circle") }
+            .help("PDF-Abrechnungen auswählen. GiroCrab speichert sie bei diesem Depot und schlägt daraus Aktivitäten vor.")
+            .fixedSize()
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .disabled(busy)
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.pdf], allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls): add(urls)
+                case .failure(let error): failed(error)
+                }
+            }
+    }
+}
+
 /// Activities read from a depot's PDF statements that wait for the user's approval (#2250), above
 /// the activities (docs/DEPOT_UND_VERMOEGEN_UI.md). Nothing here is an activity yet.
 struct DepotDraftsCard: View {

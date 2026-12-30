@@ -2866,6 +2866,10 @@ fn english(de: &str) -> Option<&'static str> {
         "Beleg {0}" => "receipt {0}",
         "Buchung {0}" => "transaction {0}",
         "Beleg bereits vorhanden" => "Receipt already exists",
+        "Für dieses Depot liest GiroCrab keine Belege." => {
+            "GiroCrab does not read documents for this securities account."
+        }
+        "Die Datei ist kein PDF." => "The file is not a PDF.",
         "Dokument bereits vorhanden" => "Document already exists",
         "Dokument bereits vorhanden: „{0}“ bei {1}" => "Document already exists: “{0}” in {1}",
         "Für diese Bank können keine Kontoauszüge abgerufen werden." => {

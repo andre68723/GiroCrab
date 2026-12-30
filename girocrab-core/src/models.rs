@@ -483,6 +483,20 @@ pub struct SecurityDraft {
     pub transaction: SecurityTransaction,
 }
 
+/// What became of a PDF the user added to a depot (#2250).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum StatementImport {
+    /// Stored; the depot has a new draft.
+    Draft,
+    /// Stored at the depot of the same login it names, which has a new draft.
+    OtherDepot,
+    /// Stored, but it gives no draft: another kind of document, or a depot GiroCrab does not know.
+    NoDraft,
+    /// The same file is in the vault.
+    AlreadyStored,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Account {

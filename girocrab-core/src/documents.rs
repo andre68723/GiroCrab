@@ -320,6 +320,42 @@ pub(crate) fn insert_delivered_doc(
     })
 }
 
+/// Files a stored document at another account, or at none; see [`Vault::set_document_account`].
+pub(crate) fn move_to_account(
+    conn: &Connection,
+    doc_id: i64,
+    account_id: Option<i64>,
+) -> CoreResult<()> {
+    let previous: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT account_id FROM booking_documents WHERE id = ?1",
+            [doc_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(previous) = previous else {
+        return Err(CoreError::NotFound {
+            what: trf("Dokument {0}", &[&doc_id]),
+        });
+    };
+    conn.execute(
+        "UPDATE booking_documents SET account_id = ?1,
+            booking_id = CASE WHEN ?1 IS NOT NULL AND
+                (SELECT account_id FROM transactions WHERE id = booking_id) = ?1
+                THEN booking_id ELSE NULL END,
+            updated_ms = next_version_stamp(updated_ms)
+          WHERE id = ?2",
+        params![account_id, doc_id],
+    )?;
+    if previous != account_id {
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            [format!("doc.unlinked.{doc_id}")],
+        )?;
+    }
+    Ok(())
+}
+
 /// A stored document with exactly these bytes, if there is one. A file added by hand has no
 /// `source_url`, so `booking_documents_source` does not catch the second drop of the same PDF
 /// (#2714). Candidates of the same length come from `booking_documents_info` alone; only their
@@ -1298,34 +1334,8 @@ impl Vault {
         if let Some(row) = crate::document_links::row_id_of(doc_id) {
             return crate::document_links::set_account(&db, row, account_id);
         }
-        let previous: Option<Option<i64>> = db
-            .query_row(
-                "SELECT account_id FROM booking_documents WHERE id = ?1",
-                [doc_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(previous) = previous else {
-            return Err(CoreError::NotFound {
-                what: trf("Dokument {0}", &[&doc_id]),
-            });
-        };
         let tx = db.transaction()?;
-        tx.execute(
-            "UPDATE booking_documents SET account_id = ?1,
-                booking_id = CASE WHEN ?1 IS NOT NULL AND
-                    (SELECT account_id FROM transactions WHERE id = booking_id) = ?1
-                    THEN booking_id ELSE NULL END,
-                updated_ms = next_version_stamp(updated_ms)
-              WHERE id = ?2",
-            params![account_id, doc_id],
-        )?;
-        if previous != account_id {
-            tx.execute(
-                "DELETE FROM settings WHERE key = ?1",
-                [format!("doc.unlinked.{doc_id}")],
-            )?;
-        }
+        move_to_account(&tx, doc_id, account_id)?;
         tx.commit()?;
         Ok(())
     }

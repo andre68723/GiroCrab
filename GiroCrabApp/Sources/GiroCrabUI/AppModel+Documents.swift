@@ -502,6 +502,41 @@ extension AppModel {
         return true
     }
 
+    /// "Belege importieren …" of a depot: stores the PDFs there and reads their activities at once (#2250).
+    func importDepotStatements(_ urls: [URL], account: Int64) async {
+        guard !urls.isEmpty, let pin = pinVault() else { return }
+        var results: [StatementImport] = []
+        var failure: Error?
+        for url in urls {
+            let ok = url.startAccessingSecurityScopedResource()
+            defer { if ok { url.stopAccessingSecurityScopedResource() } }
+            do {
+                results.append(try await pin.run {
+                    try $0.importDepotStatement(accountId: account, fileName: url.lastPathComponent, bytes: Data(contentsOf: url))
+                })
+            } catch {
+                failure = error
+            }
+        }
+        guard isCurrent(pin) else { return }
+        if let failure {
+            showError(String(localized: "Beleg konnte nicht importiert werden"), describe(failure))
+        }
+        if !results.isEmpty { showToast(Self.importSummary(results)) }
+        documentsChanged()
+    }
+
+    static func importSummary(_ results: [StatementImport]) -> String {
+        func count(_ kind: StatementImport) -> Int { results.filter { $0 == kind }.count }
+        let drafts = count(.draft), other = count(.otherDepot), none = count(.noDraft), stored = count(.alreadyStored)
+        return [
+            drafts > 0 ? String(localized: "\(drafts) neue Vorschläge") : nil,
+            other > 0 ? String(localized: "\(other) Vorschläge bei einem anderen Depot") : nil,
+            none > 0 ? String(localized: "\(none) Belege ohne Vorschlag") : nil,
+            stored > 0 ? String(localized: "\(stored) Belege schon vorhanden") : nil,
+        ].compactMap { $0 }.joined(separator: " · ")
+    }
+
     /// An address GiroCrab links as a receipt: `http` or `https`, nothing else (#590).
     nonisolated static func isWebLink(_ url: URL) -> Bool {
         ["http", "https"].contains(url.scheme?.lowercased() ?? "")

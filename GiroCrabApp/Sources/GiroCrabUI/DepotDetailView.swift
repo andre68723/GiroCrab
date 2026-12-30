@@ -659,6 +659,11 @@ extension DepotDetailView {
     @ViewBuilder
     private func activitiesTab(_ data: DepotData, wide: Bool) -> some View {
         let shown = shownActivities(data)
+        if model.connections.first(where: { $0.id == account.connectionId })?.readsDepotStatements == true {
+            DepotStatementsBar(
+                busy: decidingDrafts, add: addStatements,
+                failed: { model.showError(String(localized: "Beleg konnte nicht importiert werden"), $0.localizedDescription) })
+        }
         if !data.drafts.isEmpty {
             DepotDraftsCard(drafts: data.drafts, busy: decidingDrafts,
                             approve: { decide($0, approve: true) },
@@ -686,6 +691,15 @@ extension DepotDetailView {
                 model.toast = describe(error)
             }
             reloadToken += 1
+        }
+    }
+
+    private func addStatements(_ urls: [URL]) {
+        let id = account.id
+        decidingDrafts = true
+        Task {
+            defer { decidingDrafts = false }
+            await model.importDepotStatements(urls, account: id)
         }
     }
 

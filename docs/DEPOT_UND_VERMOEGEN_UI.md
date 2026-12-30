@@ -162,6 +162,8 @@ Regeln:
 - **Vorschläge aus Belegen** (`DepotDraftsCard`, nur Aktivitäten): Karte über der Liste, solange gelesene Belege auf eine
   Entscheidung warten (bisher DKB). Je Zeile Beleg anzeigen, Verwerfen, Übernehmen; ab zwei Vorschlägen „Alle
   übernehmen …“ mit Rückfrage, ab sechs zeigt „Alle anzeigen“ den Rest. Suche, Zeitraum und Filter wirken nicht darauf.
+  Darüber steht bei diesen Depots immer, auch ohne Vorschläge und Aktivitäten, „Belege importieren …“
+  (`DepotStatementsBar`): der Dateidialog öffnet sofort, die PDFs werden beim Depot abgelegt und gleich gelesen.
 - **Jahr** (nur Aktivitäten): Menü mit den Jahren, in denen es Aktivitäten im gewählten Zeitraum gibt, zusätzlich zu
   Art und Suche; es setzt sich beim Wechsel des Depots und des Zeitraums zurück. Die Zeile unter dem Filter nennt
   „Jahr: 2026“ neben dem Zeitraum.

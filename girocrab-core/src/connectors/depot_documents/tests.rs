@@ -265,6 +265,13 @@ impl Bank {
         self.v.approve_security_drafts(self.id(depot), ids).unwrap()
     }
 
+    fn import(&self, depot: &str, lines: &[String]) -> StatementImport {
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        self.v
+            .import_depot_statement(self.id(depot), "Abrechnung_1.pdf".into(), glyph_pdf(&lines))
+            .unwrap()
+    }
+
     fn reject(&self, depot: &str, documents: &[i64]) -> u32 {
         let ids = documents.to_vec();
         self.v.reject_security_drafts(self.id(depot), ids).unwrap()
@@ -590,4 +597,81 @@ fn statements_an_older_version_stored_are_read_when_the_vault_opens() {
     crate::connectors::derive_stored_activities(&db).unwrap();
     drop(db);
     assert_eq!(b.drafts(DEPOT).len(), 1);
+}
+
+#[test]
+fn a_statement_added_to_a_depot_is_offered_at_once() {
+    let b = dkb();
+    let p = purchase(DEPOT, "1/1.00");
+    assert_eq!(b.import(DEPOT, &p), StatementImport::Draft);
+    assert_eq!(b.drafts(DEPOT).len(), 1);
+    assert_eq!(b.drafts(DEPOT)[0].document_title, "Abrechnung 1");
+    assert_eq!(b.import(DEPOT, &p), StatementImport::AlreadyStored);
+    // it names the other depot of the login, or one GiroCrab does not know
+    let other = purchase(OTHER_DEPOT, "2/1.00");
+    assert_eq!(b.import(DEPOT, &other), StatementImport::OtherDepot);
+    let unknown = purchase("500999999", "3/1.00");
+    assert_eq!(b.import(DEPOT, &unknown), StatementImport::NoDraft);
+    let letter = ["Mitteilung".to_string()];
+    assert_eq!(b.import(DEPOT, &letter), StatementImport::NoDraft);
+    assert_eq!((b.drafts(DEPOT).len(), b.drafts(OTHER_DEPOT).len()), (1, 1));
+
+    let add = |b: &Bank, at: &str, bytes: &[u8]| {
+        b.v.import_depot_statement(b.id(at), "a.pdf".into(), bytes.to_vec())
+    };
+    assert!(add(&b, DEPOT, b"no pdf").is_err());
+    let lines: Vec<&str> = p.iter().map(String::as_str).collect();
+    assert!(add(&b, "giro", &glyph_pdf(&lines)).is_err(), "no depot");
+    let other_bank = bank("50010517");
+    assert!(add(&other_bank, DEPOT, &glyph_pdf(&lines)).is_err());
+    let all = b.v.list_all_documents(Default::default()).unwrap();
+    assert_eq!(all.len(), 4, "nothing stored on an error");
+}
+
+#[test]
+fn a_file_already_in_the_vault_is_read_when_it_is_added_to_the_depot() {
+    let b = dkb();
+    let lines = purchase(DEPOT, "1/1.00");
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    b.v.auto_match_document("a.pdf".into(), glyph_pdf(&refs), None)
+        .unwrap();
+    assert!(b.drafts(DEPOT).is_empty());
+    assert_eq!(b.import(DEPOT, &lines), StatementImport::Draft);
+    assert_eq!(b.drafts(DEPOT).len(), 1);
+    assert_eq!(b.import(DEPOT, &lines), StatementImport::AlreadyStored);
+}
+
+#[test]
+fn a_statement_filed_at_the_wrong_depot_moves_to_the_one_it_names() {
+    // added at the right depot, and at the wrong one
+    for (at, result) in [
+        (DEPOT, StatementImport::Draft),
+        (OTHER_DEPOT, StatementImport::OtherDepot),
+    ] {
+        let b = dkb();
+        let lines = purchase(DEPOT, "1/1.00");
+        let doc = b.file(Some(OTHER_DEPOT), &lines);
+        assert!(b.drafts(DEPOT).is_empty());
+        assert_eq!(b.import(at, &lines), result);
+        assert_eq!(b.drafts(DEPOT)[0].document_id, doc);
+        assert_eq!(b.import(at, &lines), StatementImport::AlreadyStored);
+        let filed = b.v.list_all_documents(Default::default()).unwrap();
+        assert_eq!(filed[0].account_id, Some(b.id(DEPOT)));
+    }
+}
+
+#[test]
+fn a_rejected_statement_deleted_and_added_again_is_offered_again() {
+    let b = dkb();
+    let lines = purchase(DEPOT, "1/1.00");
+    let doc = b.file(Some(DEPOT), &lines);
+    b.reject(DEPOT, &[doc]);
+    assert_eq!(b.import(DEPOT, &lines), StatementImport::AlreadyStored);
+    let copy = [lines.clone(), vec!["Kopie".into()]].concat();
+    assert_eq!(b.import(DEPOT, &copy), StatementImport::NoDraft);
+    assert!(b.drafts(DEPOT).is_empty(), "the document is still there");
+    for d in b.v.list_all_documents(Default::default()).unwrap() {
+        b.v.delete_document(d.id).unwrap();
+    }
+    assert_eq!(b.import(DEPOT, &lines), StatementImport::Draft);
 }

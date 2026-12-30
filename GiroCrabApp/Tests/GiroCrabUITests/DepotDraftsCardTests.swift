@@ -31,6 +31,19 @@ final class DepotDraftsCardTests: XCTestCase {
         }
     }
 
+    func testStatementsCanAlwaysBeAdded() throws {
+        for width in [900.0, 340.0] {
+            let bar = try DrawnContent(DepotStatementsBar(busy: false, add: { _ in }, failed: { _ in }).frame(width: width))
+            XCTAssertTrue(bar.contains(String(localized: "Belege importieren …")), bar.text)
+        }
+    }
+
+    func testTheImportSummaryNamesOnlyWhatHappened() {
+        XCTAssertEqual(AppModel.importSummary([.draft, .draft]), String(localized: "\(2) neue Vorschläge"))
+        let all = AppModel.importSummary([.draft, .otherDepot, .noDraft, .alreadyStored])
+        XCTAssertEqual(all.components(separatedBy: " · ").count, 4, all)
+    }
+
     func testALongListStartsShort() throws {
         let shown = try DrawnContent(card((1...8).map { draft($0) }))
         XCTAssertTrue(shown.contains("Musterfonds \(DepotDraftsCard.shortList)"), shown.text)

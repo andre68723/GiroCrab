@@ -344,7 +344,7 @@ struct ConnectionEditSheet: View {
     private var isC24: Bool { model.connectionKey(connection) == "enablebanking:DE:C24" }
     /// DKB via FinTS: depot activities are read from the stored statements (#2250).
     private var isDkbFinTS: Bool {
-        connection.connector == .finTsGeneric && connection.bankCode == "12030000"
+        connection.readsDepotStatements
     }
     private var isComdirect: Bool {
         connection.connector == .comdirect

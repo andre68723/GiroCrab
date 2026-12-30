@@ -83,6 +83,7 @@ PORTAL_STATEMENT_ROWS = {
 }
 # Modules that store documents without such a row: module -> why it has none.
 NO_DOCUMENTS_ROW = {
+    "depot_documents": "speichert nur PDFs, die der Nutzer selbst beim Depot importiert (#2250), kein Abruf",
     "equateplus": "laedt Dokumente nur ueber einen eigenen Knopf, nicht beim Abruf; "
                   "wird mit #2991 Teil des Abrufs und bekommt dann Capability::Documents",
     "persist": "store_fetch legt die Dokumente aller Konnektoren ab, kein eigener Konnektor",
