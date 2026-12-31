@@ -30,7 +30,7 @@ const ID_PREFIX: &str = "beleg:";
 /// Setting per document: what was read from it. Goes with the document (`documents::remove_stored`).
 pub(crate) const READ_KEY: &str = "doc.depot_activity.";
 /// Raise it when a parser learns something: every document is read again.
-const READ_VERSION: u32 = 4;
+const READ_VERSION: u32 = 5;
 
 /// How one bank words its statements. A bank gets a parser only with real, anonymised examples.
 struct StatementRule {
@@ -297,8 +297,9 @@ pub(crate) fn drafts(conn: &Connection, depot: i64) -> CoreResult<Vec<SecurityDr
 
     let mut decided: HashMap<String, bool> = HashMap::new();
     // what the bank lists itself, or another rule derived
-    let mut listed = crate::security_transactions::list(conn, depot)?;
-    listed.retain(|t| !t.external_id.starts_with(ID_PREFIX));
+    let (approved, mut listed): (Vec<_>, Vec<_>) = crate::security_transactions::list(conn, depot)?
+        .into_iter()
+        .partition(|t| t.external_id.starts_with(ID_PREFIX));
     let mut rows = conn.prepare(
         "SELECT external_id, deleted_ms IS NULL FROM security_transactions
           WHERE account_id = ?1 AND substr(external_id, 1, length(?2)) = ?2",
@@ -348,6 +349,12 @@ pub(crate) fn drafts(conn: &Connection, depot: i64) -> CoreResult<Vec<SecurityDr
             None => found.push((id, title, statement)),
         }
     }
+    let mut told = approved;
+    told.extend(
+        found
+            .iter()
+            .map(|(_, _, s)| s.transaction(s.external_id(&rule), None)),
+    );
     found.retain(|(_, _, s)| !contradicted.contains(&s.number));
 
     let mut held = conn.prepare(
@@ -362,6 +369,14 @@ pub(crate) fn drafts(conn: &Connection, depot: i64) -> CoreResult<Vec<SecurityDr
         let transaction = statement.transaction(statement.external_id(&rule), name);
         if let Some(i) = listed.iter().position(|l| same_event(&transaction, l)) {
             listed.swap_remove(i);
+            continue;
+        }
+        // told once more under another number: nobody can say which one counts
+        if told
+            .iter()
+            .chain(&listed)
+            .any(|t| t.external_id != transaction.external_id && same_payment(&transaction, t))
+        {
             continue;
         }
         out.push(SecurityDraft {
@@ -382,15 +397,29 @@ pub(crate) fn drafts(conn: &Connection, depot: i64) -> CoreResult<Vec<SecurityDr
 /// do not count: two purchases of one security for the same amount on one day are told apart by
 /// their number only.
 fn same_event(a: &SecurityTransaction, b: &SecurityTransaction) -> bool {
-    let days = [&b.booking_date, &b.settlement_date];
     a.isin == b.isin
         && a.direction == b.direction
         && (a.value_cents == b.value_cents
             || net_cents(a) == net_cents(b)
             || net_cents(a) == b.value_cents)
-        && [&a.booking_date, &a.settlement_date]
-            .iter()
-            .any(|d| !d.is_empty() && days.contains(d))
+        && share_a_day(a, b)
+}
+
+/// Income of one security on one day, whatever the amounts: a security rarely pays twice on a day,
+/// so the second statement may well correct the first. Purchases keep the number of their order.
+fn same_payment(a: &SecurityTransaction, b: &SecurityTransaction) -> bool {
+    a.direction == SecurityDirection::Dividend
+        && a.direction == b.direction
+        && a.isin == b.isin
+        && share_a_day(a, b)
+}
+
+/// Whether a day of `a`, trade or value date, is one of `b`.
+fn share_a_day(a: &SecurityTransaction, b: &SecurityTransaction) -> bool {
+    let days = [&b.booking_date, &b.settlement_date];
+    [&a.booking_date, &a.settlement_date]
+        .iter()
+        .any(|d| !d.is_empty() && days.contains(d))
 }
 
 /// What was paid or received in the end.

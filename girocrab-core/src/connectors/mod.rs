@@ -107,14 +107,14 @@ pub use types::*;
 const ACTIVITIES_KEY: &str = "activities.version";
 /// Raise it when a rule learns something older bookings hold as well, and name it in
 /// [`activities_since`] for the logins concerned.
-const ACTIVITIES_VERSION: i64 = 7;
+const ACTIVITIES_VERSION: i64 = 8;
 
 /// The version that last changed the rules of a connector.
 fn activities_since(kind: ConnectorKind) -> i64 {
     match kind {
         ConnectorKind::Fnz => 2,
         ConnectorKind::TradeRepublic => 3,
-        ConnectorKind::FinTsGeneric => 7,
+        ConnectorKind::FinTsGeneric => 8,
         _ => 1,
     }
 }

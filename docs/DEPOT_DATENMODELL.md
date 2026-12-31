@@ -80,11 +80,14 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
   schreibt eine Zeile (`approve_security_drafts`); ein verworfener Vorschlag steht als gelöschte Zeile, damit die
   Entscheidung andere Geräte erreicht. `undo_security_draft_approval` löscht die Zeile wieder, löst ihre Kontobuchung
   und bietet den Vorschlag auf diesem Gerät erneut an; andere Geräte sehen ihn als verworfen.
-  Gelesen werden Käufe, Fonds-Ausschüttungen und Dividenden, und nur, wenn alle
-  Angaben da sind und die Beträge aufgehen. Die Depotnummer im Beleg muss genau ein Depot treffen. Was die Bank schon
+  Gelesen werden Käufe von Stücken, Fonds-Ausschüttungen und Dividenden (auch nach § 27 KStG), und nur, wenn alle
+  Angaben da sind und die Beträge aufgehen. Verkäufe, Anleihen und Sammelabrechnungen ergeben keinen Vorschlag.
+  Die Depotnummer im Beleg muss genau ein Depot treffen. Was die Bank schon
   als Aktivität führt, wird nicht vorgeschlagen; verglichen werden ISIN, Richtung, Tag und Betrag (brutto oder netto).
   Der Vergleich gilt nur vor der Freigabe: Für die DKB schreibt heute kein anderer Weg Aktivitäten. Ein Konnektor, der
   sie dort künftig liefert, muss bereits übernommene Zeilen (`beleg:`) selbst ablösen.
+  Nennen zwei Quellen mit verschiedenen Nummern einen Ertrag desselben Wertpapiers am selben Tag, gibt es keinen
+  Vorschlag: Der zweite Beleg kann eine Neuabrechnung sein. Käufe behalten ihre Auftragsnummer und sind nicht betroffen.
   Belege, die der Abgleich bringt, liest jedes Gerät gleich danach selbst.
 - **Trade Republic**: Die Richtung kommt aus dem Ereignis der Umsatzzeile, nicht aus dem Namen des Wertpapiers.
   `trade_republic::repair_directions` berichtigt ältere Zeilen aus `booking_text`.

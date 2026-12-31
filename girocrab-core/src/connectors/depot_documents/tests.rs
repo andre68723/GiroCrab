@@ -568,6 +568,245 @@ fn gross_and_the_taxes_really_withheld_are_read_from_income() {
     assert_eq!(s.booking_text, "Ausschüttung Investmentfonds");
 }
 
+/// How funds paid out before 2018, here in a foreign currency.
+fn old_distribution(depot: &str) -> Vec<String> {
+    [
+        "Gutschrift von Investmenterträgen",
+        "Nominale",
+        "Wertpapierbezeichnung",
+        "ISIN",
+        "(WKN)",
+        "Stück 80",
+        "MUSTERFONDS EUROPA",
+        ISIN,
+        "(A0B1C2)",
+        "Zahlbarkeitstag",
+        "14.03.2016",
+        "Ertrag pro St.",
+        "0,312500000",
+        "USD",
+        "Devisenkurs",
+        "EUR / USD",
+        "1,2500",
+        "Ausschüttung",
+        "25,00",
+        "USD",
+        "20,00+",
+        "EUR",
+        "Kapitalertragsteuer 25 % auf 20,00 EUR",
+        "5,00-",
+        "EUR",
+        "Solidaritätszuschlag 5,5 % auf 5,00 EUR",
+        "0,27-",
+        "EUR",
+        "Ausmachender Betrag",
+        "14,73+",
+        "EUR",
+        "Den Betrag buchen wir mit Wertstellung 16.03.2016 zu Gunsten des Kontos",
+        "Depotnummer",
+        depot,
+        "Abrechnungsnr.",
+        "70000000003",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+/// Paid from the company's own capital: no tax is withheld.
+fn tax_free_dividend(depot: &str) -> Vec<String> {
+    [
+        "Ertragsgutschrift nach § 27 KStG",
+        "Nominale",
+        "Wertpapierbezeichnung",
+        "ISIN",
+        "(WKN)",
+        "Stück 60",
+        "MUSTER AG",
+        "NAMENS-AKTIEN O.N.",
+        "DE0000000000",
+        "(B1C2D3)",
+        "Zahlbarkeitstag",
+        "11.05.2020",
+        "Ertrag pro Stück",
+        "0,75",
+        "EUR",
+        "Dividendengutschrift nach § 27 KStG",
+        "45,00+",
+        "EUR",
+        "Ausmachender Betrag",
+        "45,00+",
+        "EUR",
+        "Den Betrag buchen wir mit Wertstellung 12.05.2020 zu Gunsten des Kontos",
+        "Depotnummer",
+        depot,
+        "Abrechnungsnr.",
+        "70000000004",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+#[test]
+fn older_fund_income_and_tax_free_dividends_are_read() {
+    let s = read(&old_distribution(DEPOT)).unwrap();
+    assert_eq!(
+        (s.value_cents, s.taxes_cents, s.fx_rate),
+        (20_00, 5_27, Some(1.25))
+    );
+    assert_eq!((s.direction.as_str(), s.quantity), ("dividend", 80.0));
+    assert_eq!(
+        (s.booking_date.as_str(), s.settlement_date.as_str()),
+        ("2016-03-14", "2016-03-16")
+    );
+    assert_eq!(s.booking_text, "Gutschrift von Investmenterträgen");
+
+    let s = read(&tax_free_dividend(DEPOT)).unwrap();
+    assert_eq!((s.value_cents, s.taxes_cents, s.fx_rate), (45_00, 0, None));
+    assert_eq!(
+        (s.direction.as_str(), s.number.as_str()),
+        ("dividend", "70000000004")
+    );
+    assert_eq!(s.booking_text, "Ertragsgutschrift nach § 27 KStG");
+}
+
+#[test]
+fn income_in_doubt_is_not_read() {
+    // the bank will reverse it and pay again: a second statement would come on top
+    let mut provisional = old_distribution(DEPOT);
+    provisional
+        .push("Später folgt eine Korrektur durch eine Storno- und eine Neuabrechnung".into());
+    for lines in [
+        provisional,
+        replaced(old_distribution(DEPOT), "0,27-", "0,37-"),
+        replaced(tax_free_dividend(DEPOT), "45,00+", "46,00+"),
+        replaced(
+            old_distribution(DEPOT),
+            "Gutschrift von Investmenterträgen",
+            "Zinsgutschrift",
+        ),
+        replaced(
+            tax_free_dividend(DEPOT),
+            "Ertragsgutschrift nach § 27 KStG",
+            "Kapitalrückzahlung",
+        ),
+    ] {
+        assert_eq!(read(&lines), None, "{lines:?}");
+    }
+}
+
+#[test]
+fn income_with_unknown_parts_that_cancel_out_is_not_read() {
+    let with = |parts: &[&str]| {
+        let mut lines = distribution(DEPOT);
+        let total = lines.iter().position(|l| l == "Ausmachender Betrag");
+        let at = total.unwrap();
+        lines.splice(at..at, parts.iter().map(|p| p.to_string()));
+        read(&lines)
+    };
+    for (less, more) in [
+        ("1,00-", "1,00+"),
+        ("1,00 -", "1,00 +"),
+        ("1,00-", "1,00 +"),
+    ] {
+        let parts = ["Entgelt", less, "EUR", "Erstattung", more, "EUR"];
+        assert_eq!(with(&parts), None, "{less} {more}");
+    }
+    // known, and no part of the sum
+    assert!(with(&["Verrechneter Sparer-Pauschbetrag", "20,10 -", "EUR"]).is_some());
+}
+
+#[test]
+fn a_space_before_the_sign_makes_no_difference() {
+    let expected = read(&dividend(DEPOT));
+    assert!(expected.is_some());
+    for (from, to) in [
+        ("100,00+", "100,00 +"),
+        ("35,00-", "35,00 -"),
+        ("60,00 -", "60,00-"),
+        ("0,55-", "0,55 -"),
+        ("54,45+", "54,45 +"),
+    ] {
+        assert_eq!(read(&replaced(dividend(DEPOT), from, to)), expected, "{to}");
+    }
+}
+
+/// The dividend settled again: another number, more tax, a later value date.
+fn settled_again() -> Vec<String> {
+    let mut lines = dividend(DEPOT);
+    for (from, to) in [
+        ("70000000001", "70000000009"),
+        ("0,55-", "0,65-"),
+        ("54,45+", "54,35+"),
+        (
+            "Den Betrag buchen wir mit Wertstellung 14.05.2026 zu Gunsten des Kontos",
+            "Den Betrag buchen wir mit Wertstellung 20.07.2026 zu Gunsten des Kontos",
+        ),
+    ] {
+        lines = replaced(lines, from, to);
+    }
+    lines
+}
+
+#[test]
+fn income_settled_again_does_not_come_on_top() {
+    assert!(read(&settled_again()).is_some(), "nothing on it says so");
+    // the first one is approved
+    let b = dkb();
+    let first = b.file(Some(DEPOT), &dividend(DEPOT));
+    b.approve(DEPOT, &[first]);
+    b.file(Some(DEPOT), &settled_again());
+    assert!(b.drafts(DEPOT).is_empty());
+    // its approval is taken back: two statements, nobody knows which one counts
+    b.undo(DEPOT, &["70000000001"]);
+    assert!(b.drafts(DEPOT).is_empty());
+    b.v.delete_document(first).unwrap();
+    assert_eq!(b.drafts(DEPOT).len(), 1);
+
+    // the first one is rejected
+    let b = dkb();
+    let first = b.file(Some(DEPOT), &dividend(DEPOT));
+    b.reject(DEPOT, &[first]);
+    b.file(Some(DEPOT), &settled_again());
+    assert_eq!(b.drafts(DEPOT).len(), 1);
+
+    // the bank lists the first one itself
+    let b = dkb();
+    let doc = b.file(Some(DEPOT), &dividend(DEPOT));
+    let mut listed = b.drafts(DEPOT)[0].transaction.clone();
+    listed.external_id = "bank-1".into();
+    let depot = b.id(DEPOT);
+    upsert(&b.v.db().unwrap(), depot, &listed).unwrap();
+    b.v.delete_document(doc).unwrap();
+    b.file(Some(DEPOT), &settled_again());
+    assert!(b.drafts(DEPOT).is_empty());
+}
+
+#[test]
+fn income_of_another_day_or_security_stays_a_draft() {
+    let b = dkb();
+    b.file(Some(DEPOT), &dividend(DEPOT));
+    let mut later = settled_again();
+    later = replaced(later, "12.05.2026", "12.08.2026");
+    b.file(Some(DEPOT), &later);
+    let other = replaced(settled_again(), "CH0000000000", "CH1111111111");
+    b.file(Some(DEPOT), &replaced(other, "70000000009", "70000000008"));
+    assert_eq!(b.drafts(DEPOT).len(), 3);
+}
+
+#[test]
+fn a_statement_that_mentions_a_correction_is_not_read() {
+    for word in [
+        "Stornierung",
+        "Korrigierte Abrechnung",
+        "Berichtigte Abrechnung",
+        "Neuabrechnung",
+        "Diese Abrechnung ersetzt die vorige",
+    ] {
+        let lines = [distribution(DEPOT), vec![word.into()]].concat();
+        assert_eq!(read(&lines), None, "{word}");
+    }
+}
+
 #[test]
 fn a_statement_in_doubt_is_not_read() {
     let p = || purchase(DEPOT, "123456/78.00");

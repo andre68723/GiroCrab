@@ -1,7 +1,8 @@
 //! Statements of the DKB: purchases, fund distributions and dividends.
 //!
-//! Sales, reversals, corporate actions, transfers and a Vorabpauschale are not read: there is no
-//! example of a sale at the exchange or of a charged Vorabpauschale, and the others state no amount.
+//! Sales, redemptions, reversals, corporate actions, transfers and a Vorabpauschale are not read.
+//! Nor are bonds and their interest, which state a nominal value instead of units, and the
+//! half-yearly statement of a savings plan, which lists several purchases.
 
 use std::sync::LazyLock;
 
@@ -21,17 +22,26 @@ macro_rules! regex {
 }
 
 fn parse(text: &str) -> Option<Statement> {
-    // the wording of a reversal or a correction is not known: leave anything like it alone
+    // The wording of a reversal or a correction is not known: leave anything like it alone. That
+    // includes income the bank announces to correct later: the new statement would come on top.
     let lower = text.to_lowercase();
-    if ["storno", "storniert", "korrektur", "berichtigung"]
-        .iter()
-        .any(|w| lower.contains(w))
+    if [
+        "storn",
+        "korrektur",
+        "korrigier",
+        "berichtig",
+        "neuabrechnung",
+        "neu abgerechnet",
+        "ersetzt",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
     {
         return None;
     }
     // the title stands right before the table; a single order names its time in between
     let title = regex!(
-        r"(Wertpapier Abrechnung (?:Kauf(?: Direkthandel)?|Ausgabe Investmentfonds)|Ausschüttung Investmentfonds|Dividendengutschrift)(?: Mischkursabrechnung)?(?: Auftrag vom [\d.]+ [\d:]+ Uhr)? Nominale "
+        r"(Wertpapier Abrechnung (?:Kauf(?: Direkthandel)?|Ausgabe Investmentfonds)|Ausschüttung Investmentfonds|Gutschrift von Investmenterträgen|Dividendengutschrift|Ertragsgutschrift nach § 27 KStG)(?: Mischkursabrechnung)?(?: Auftrag vom [\d.]+ [\d:]+ Uhr)? Nominale "
     );
     // Several statements in one file: the parts could get mixed up. One under an unknown title still
     // has a table, a security or a total.
@@ -101,7 +111,7 @@ fn purchase(text: &str) -> Option<Statement> {
 fn income(text: &str, title: &str) -> Option<Statement> {
     // `12,00 USD 10,00+ EUR` or `10,00+ EUR`; "Ausschüttung pro St." has no amount after it
     let gross = regex!(
-        r"(?:Ausschüttung|Dividendengutschrift) (?:([\d.]+,\d{2}) ([A-Z]{3}) )?([\d.]+,\d{2}) ?\+ EUR"
+        r"(?:Ausschüttung|Dividendengutschrift(?: nach § 27 KStG)?) (?:([\d.]+,\d{2}) ([A-Z]{3}) )?([\d.]+,\d{2}) ?\+ EUR"
     );
     let gross = once(gross, text)?;
     let value = parse_cents(&gross[3]).ok()?;
@@ -119,7 +129,7 @@ fn income(text: &str, title: &str) -> Option<Statement> {
         }
         fx_rate = Some(units);
     }
-    let mut taxes = 0;
+    let (mut taxes, mut parts) = (0, 2);
     // "Anrechenbare" and "Verrechnete anrechenbare" amounts are part of the calculation only
     for tax in regex!(
         r"(?:Einbehaltene Quellensteuer|Kapitalertragsteuer|Solidaritätszuschlag|Kirchensteuer) [\d,]+ ?% auf [\d.]+,\d{2} [A-Z]{3} ([\d.]+,\d{2}) ?- EUR"
@@ -127,10 +137,19 @@ fn income(text: &str, title: &str) -> Option<Statement> {
     .captures_iter(text)
     {
         taxes += parse_cents(&tax[1]).ok()?;
+        parts += 1;
     }
     let net = cents(regex!(r"Ausmachender Betrag ([\d.]+,\d{2}) ?\+ EUR"), text)?;
     let mut s = common(text)?;
-    if value - taxes != net {
+    // Every amount with a sign has to be known, or two others could cancel out: gross, net, each tax
+    // and what the bank only sets off to calculate the tax.
+    parts += regex!(
+        r"\bVerrechnete(?:r Sparer-Pauschbetrag| anrechenbare ausländische Quellensteuer \(Verhältnis [\d.,]+ ?/ ?[\d.,]+\) auf [\d.]+,\d{2} EUR) [\d.]+,\d{2} ?- EUR"
+    )
+    .find_iter(text)
+    .count();
+    let signed = regex!(r",\d+ ?[-+] ?[A-Z]{3}\b").find_iter(text).count();
+    if value - taxes != net || signed != parts {
         return None;
     }
     s.number = only(regex!(r"Abrechnungsnr\. (\d+)"), text)?;
