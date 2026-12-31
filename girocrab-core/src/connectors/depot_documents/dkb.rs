@@ -46,8 +46,16 @@ fn parse(text: &str) -> Option<Statement> {
 }
 
 fn purchase(text: &str) -> Option<Statement> {
-    let price = once(regex!(r"Ausführungskurs ([\d.]+,\d+) EUR"), text)?;
-    let price = decimal(&price[1])?;
+    let traded = once(regex!(r"Ausführungskurs ([\d.]+,\d+) ([A-Z]{3})\b"), text)?;
+    let mut price = decimal(&traded[1])?;
+    let mut fx_rate = None;
+    // all amounts are in EUR, only the price is not
+    if &traded[2] != "EUR" {
+        let rate = once(regex!(r"Devisenkurs \(EUR/([A-Z]{3})\) ([\d.]+,\d+)"), text)?;
+        let units = decimal(&rate[2]).filter(|r| rate[1] == traded[2] && *r > 0.0)?;
+        price /= units;
+        fx_rate = Some(units);
+    }
     // nothing but known costs between the value and the total: unknown ones could cancel out
     let sums = regex!(
         r"\bKurswert ([\d.]+,\d{2}) ?- EUR ((?:(?:Provision|Transaktionsentgelt Börse|Übertragungs-/Liefergebühr|Fremde Auslagen|Eigene Spesen|Fremde Abwicklungsgebühr für die Umschreibung von Namensaktien|Finanztransaktionssteuer) [\d.]+,\d{2} ?- EUR )*)Ausmachender Betrag ([\d.]+,\d{2}) ?- EUR"
@@ -76,9 +84,14 @@ fn purchase(text: &str) -> Option<Statement> {
     s.booking_date = date(regex!(r"Schlusstag(?:/-Zeit)? (\d{2}\.\d{2}\.\d{4})"), text)?;
     s.settlement_date = date(regex!(r"mit Valuta (\d{2}\.\d{2}\.\d{4})"), text)?;
     s.price_cents = (price * 100.0).round() as i64;
+    // whole cents would be off by more than one percent, as for 0.0055 EUR
+    if (price * 100.0 - s.price_cents as f64).abs() > price {
+        return None;
+    }
     s.value_cents = value;
     s.fees_cents = fees;
     s.taxes_cents = taxes;
+    s.fx_rate = fx_rate;
     // "Ihr ETF-Sparplan Nr. 1", in capitals on older statements
     let plan = text.to_lowercase().contains("sparplan");
     s.booking_text = if plan { "Kauf (Sparplan)" } else { "Kauf" }.into();
@@ -92,7 +105,20 @@ fn income(text: &str, title: &str) -> Option<Statement> {
     );
     let gross = once(gross, text)?;
     let value = parse_cents(&gross[3]).ok()?;
-    let foreign = gross.get(2).is_some_and(|c| c.as_str() != "EUR");
+    let mut fx_rate = None;
+    if let (Some(amount), Some(currency)) = (gross.get(1), gross.get(2)) {
+        let rate = once(
+            regex!(r"Devisenkurs EUR ?/ ?([A-Z]{3}) ([\d.]+,\d{4,})\b"),
+            text,
+        )?;
+        let units = decimal(&rate[2]).filter(|r| rate[1] == *currency.as_str() && *r > 0.0)?;
+        // the rate is rounded to four decimals or more
+        let eur = decimal(amount.as_str())? / units;
+        if (eur - value as f64 / 100.0).abs() > 0.006 + eur / units * 0.000_05 {
+            return None;
+        }
+        fx_rate = Some(units);
+    }
     let mut taxes = 0;
     // "Anrechenbare" and "Verrechnete anrechenbare" amounts are part of the calculation only
     for tax in regex!(
@@ -113,10 +139,7 @@ fn income(text: &str, title: &str) -> Option<Statement> {
     s.settlement_date = date(regex!(r"mit Wertstellung (\d{2}\.\d{2}\.\d{4})"), text)?;
     s.value_cents = value;
     s.taxes_cents = taxes;
-    if foreign {
-        let rate = regex!(r"Devisenkurs EUR ?/ ?[A-Z]{3} ([\d.]+,\d+)").captures(text)?;
-        s.fx_rate = decimal(&rate[1]);
-    }
+    s.fx_rate = fx_rate;
     s.booking_text = title.into();
     Some(s)
 }

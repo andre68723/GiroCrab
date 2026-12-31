@@ -435,6 +435,77 @@ fn the_tax_on_a_purchase_is_part_of_its_cash_booking() {
     assert!(b.activities(DEPOT)[0].cash_transaction_id.is_some());
 }
 
+/// 2.5 units at 500.15 USD, 1.25 USD for one EUR.
+fn purchase_abroad(rate: &str) -> Vec<String> {
+    let lines = replaced(purchase(DEPOT, "1/1.00"), "400,125 EUR", "500,15 USD");
+    let mut lines = replaced(lines, "1.000,31-", "1.000,30-");
+    lines = replaced(lines, "1.001,81-", "1.001,80-");
+    let at = lines.iter().position(|l| l == "Kurswert").unwrap();
+    lines.insert(at, rate.into());
+    lines
+}
+
+#[test]
+fn a_purchase_at_a_price_in_a_foreign_currency_is_read_in_eur() {
+    let s = read(&purchase_abroad(
+        "Devisenkurs (EUR/USD) 1,2500 vom 05.10.2026",
+    ))
+    .unwrap();
+    assert_eq!((s.price_cents, s.fx_rate), (400_12, Some(1.25)));
+    assert_eq!((s.value_cents, s.fees_cents), (1_000_30, 1_50));
+
+    for rate in [
+        "Devisenkurs (EUR/CHF) 1,2500 vom 05.10.2026",
+        "Devisenkurs (EUR/USD) 1,2600 vom 05.10.2026",
+        "Devisenkurs (EUR/USD) 0,0000 vom 05.10.2026",
+        "Devisenkurs (USD/EUR) 0,8000 vom 05.10.2026",
+    ] {
+        assert_eq!(read(&purchase_abroad(rate)), None, "{rate}");
+    }
+}
+
+#[test]
+fn a_purchase_at_a_price_whole_cents_cannot_hold_is_not_read() {
+    let price = |units: &str, price: &str, value: &str, total: &str| {
+        let lines = replaced(purchase(DEPOT, "1/1.00"), "400,125 EUR", price);
+        let lines = replaced(replaced(lines, "Stück 2,5", units), "1.000,31-", value);
+        read(&replaced(lines, "1.001,81-", total)).map(|s| s.price_cents)
+    };
+    assert_eq!(
+        price("Stück 10.000", "0,0055 EUR", "55,00-", "56,50-"),
+        None
+    );
+    assert_eq!(price("Stück 250", "0,004 EUR", "1,00-", "2,50-"), None);
+    assert_eq!(price("Stück 1.000", "0,015 EUR", "15,00-", "16,50-"), None);
+    // exact, and off by less than one percent
+    assert_eq!(
+        price("Stück 1.000", "0,02 EUR", "20,00-", "21,50-"),
+        Some(2)
+    );
+    assert_eq!(
+        price("Stück 1.000", "0,752 EUR", "752,00-", "753,50-"),
+        Some(75)
+    );
+}
+
+#[test]
+fn income_with_a_rate_that_does_not_fit_is_not_read() {
+    assert!(read(&dividend(DEPOT)).is_some());
+    for (from, to) in [
+        ("EUR / CHF", "EUR / USD"),
+        ("EUR / CHF", "CHF / EUR"),
+        ("1,2500", "1,2600"),
+        ("1,2500", "0,0000"),
+        ("1,2500", "12.500,0000"),
+        ("Devisenkurs", "Kurs"),
+    ] {
+        assert_eq!(read(&replaced(dividend(DEPOT), from, to)), None, "{to}");
+    }
+    // the rate itself is rounded
+    let rounded = replaced(dividend(DEPOT), "1,2500", "1,25004");
+    assert!(read(&rounded).is_some());
+}
+
 #[test]
 fn only_a_purchase_of_a_savings_plan_says_so() {
     let text = |line: &str| {
@@ -503,6 +574,7 @@ fn a_statement_in_doubt_is_not_read() {
     for lines in [
         replaced(p(), "1.001,81-", "1.004,81-"),
         replaced(p(), "Stück 2,5", "Stück 2,6"),
+        // a price in a currency without its rate
         replaced(p(), "400,125 EUR", "400,125 USD"),
         replaced(p(), "Provision", "Storno Provision"),
         replaced(
