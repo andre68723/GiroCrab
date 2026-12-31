@@ -1024,7 +1024,7 @@ fn an_update_runs_only_the_rules_that_are_new() {
     let b = reopen(b);
     assert!(b.of("depot").is_empty());
     let version = b.v.get_setting("activities.version".into()).unwrap();
-    assert_eq!(version.as_deref(), Some("4"));
+    assert_eq!(version.as_deref(), Some("5"));
 }
 
 #[test]

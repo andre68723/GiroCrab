@@ -1,11 +1,11 @@
-//! Statements of the DKB: savings plan purchases, fund distributions and dividends.
+//! Statements of the DKB: purchases, fund distributions and dividends.
 //!
 //! Sales, reversals, corporate actions, transfers and a Vorabpauschale are not read: there is no
 //! example of a sale at the exchange or of a charged Vorabpauschale, and the others state no amount.
 
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 use super::{Statement, StatementRule};
 use crate::models::SecurityDirection;
@@ -29,18 +29,24 @@ fn parse(text: &str) -> Option<Statement> {
     {
         return None;
     }
-    // the title stands right before the table
+    // the title stands right before the table; a single order names its time in between
     let title = regex!(
-        r"(Wertpapier Abrechnung Kauf|Ausschüttung Investmentfonds|Dividendengutschrift) Nominale "
+        r"(Wertpapier Abrechnung (?:Kauf(?: Direkthandel)?|Ausgabe Investmentfonds)|Ausschüttung Investmentfonds|Dividendengutschrift)(?: Mischkursabrechnung)?(?: Auftrag vom [\d.]+ [\d:]+ Uhr)? Nominale "
     );
-    match &title.captures(text)?[1] {
-        "Wertpapier Abrechnung Kauf" => purchase(text),
+    // Several statements in one file: the parts could get mixed up. One under an unknown title still
+    // has a table, a security or a total.
+    let title = once(title, text)?;
+    once(regex!(r"\bNominale\b"), text)?;
+    once(regex!(r"\b[A-Z]{2}[A-Z0-9]{9}\d\b"), text)?;
+    once(regex!(r"\bAusmachender Betrag\b"), text)?;
+    match &title[1] {
+        title if title.starts_with("Wertpapier Abrechnung") => purchase(text),
         title => income(text, title),
     }
 }
 
 fn purchase(text: &str) -> Option<Statement> {
-    let price = regex!(r"Ausführungskurs ([\d.]+,\d+) EUR").captures(text)?;
+    let price = once(regex!(r"Ausführungskurs ([\d.]+,\d+) EUR"), text)?;
     let price = decimal(&price[1])?;
     let value = cents(regex!(r"\bKurswert ([\d.]+,\d{2}) ?- EUR"), text)?;
     let fees = cents(regex!(r"\bProvision ([\d.]+,\d{2}) ?- EUR"), text).unwrap_or(0);
@@ -61,7 +67,8 @@ fn purchase(text: &str) -> Option<Statement> {
     s.price_cents = (price * 100.0).round() as i64;
     s.value_cents = value;
     s.fees_cents = fees;
-    let plan = text.contains("Sparplan");
+    // "Ihr ETF-Sparplan Nr. 1", in capitals on older statements
+    let plan = text.to_lowercase().contains("sparplan");
     s.booking_text = if plan { "Kauf (Sparplan)" } else { "Kauf" }.into();
     Some(s)
 }
@@ -70,8 +77,8 @@ fn income(text: &str, title: &str) -> Option<Statement> {
     // `12,00 USD 10,00+ EUR` or `10,00+ EUR`; "Ausschüttung pro St." has no amount after it
     let gross = regex!(
         r"(?:Ausschüttung|Dividendengutschrift) (?:([\d.]+,\d{2}) ([A-Z]{3}) )?([\d.]+,\d{2}) ?\+ EUR"
-    )
-    .captures(text)?;
+    );
+    let gross = once(gross, text)?;
     let value = parse_cents(&gross[3]).ok()?;
     let foreign = gross.get(2).is_some_and(|c| c.as_str() != "EUR");
     let mut taxes = 0;
@@ -104,10 +111,10 @@ fn income(text: &str, title: &str) -> Option<Statement> {
 
 /// Depot, units and security: the same on every statement.
 fn common(text: &str) -> Option<Statement> {
-    let c = regex!(
+    let table = regex!(
         r"Nominale .{0,80}?Stück ([\d.]+(?:,\d+)?) (.{1,200}?) ([A-Z]{2}[A-Z0-9]{9}\d) \(([A-Z0-9]{6})\)"
-    )
-    .captures(text)?;
+    );
+    let c = once(table, text)?;
     let quantity = decimal(&c[1]).filter(|q| *q > 0.0)?;
     Some(Statement {
         number: String::new(),
@@ -128,6 +135,13 @@ fn common(text: &str) -> Option<Statement> {
     })
 }
 
+/// The only match of `re`: what is there twice may belong to another statement.
+fn once<'t>(re: &Regex, text: &'t str) -> Option<Captures<'t>> {
+    let mut all = re.captures_iter(text);
+    let first = all.next()?;
+    all.next().is_none().then_some(first)
+}
+
 /// The one value `re` finds; every page repeats it.
 fn only(re: &Regex, text: &str) -> Option<String> {
     let mut all = re.captures_iter(text).map(|c| c[1].to_string());
@@ -136,7 +150,7 @@ fn only(re: &Regex, text: &str) -> Option<String> {
 }
 
 fn cents(re: &Regex, text: &str) -> Option<i64> {
-    parse_cents(&re.captures(text)?[1]).ok()
+    parse_cents(&once(re, text)?[1]).ok()
 }
 
 fn decimal(german: &str) -> Option<f64> {
@@ -145,7 +159,7 @@ fn decimal(german: &str) -> Option<f64> {
 
 /// ISO day.
 fn date(re: &Regex, text: &str) -> Option<String> {
-    let c = re.captures(text)?;
+    let c = once(re, text)?;
     let iso = format!("{}-{}-{}", &c[1][6..], &c[1][3..5], &c[1][..2]);
     crate::dates::parse_iso(&iso).map(crate::dates::iso)
 }

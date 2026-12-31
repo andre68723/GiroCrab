@@ -321,6 +321,85 @@ fn a_savings_plan_purchase_is_read() {
     );
 }
 
+/// The purchase under another title, with `between` it and the table.
+fn titled(title: &str, between: &[&str]) -> Vec<String> {
+    let title = format!("Wertpapier Abrechnung {title}");
+    let lines = purchase(DEPOT, "123456/78.00");
+    let mut lines = replaced(lines, "Wertpapier Abrechnung Kauf", &title);
+    let at = lines.iter().position(|l| *l == title).unwrap() + 1;
+    lines.splice(at..at, between.iter().map(|l| l.to_string()));
+    lines
+}
+
+#[test]
+fn every_kind_of_purchase_is_read() {
+    const ORDER: &str = "Auftrag vom 02.10.2026 08:15:30 Uhr";
+    let expected = read(&purchase(DEPOT, "123456/78.00"));
+    assert!(expected.is_some());
+    for (title, between) in [
+        ("Kauf", &[ORDER][..]),
+        ("Kauf", &["Mischkursabrechnung", ORDER]),
+        ("Ausgabe Investmentfonds", &[ORDER]),
+        ("Kauf Direkthandel", &[]),
+    ] {
+        assert_eq!(read(&titled(title, between)), expected, "{title}");
+    }
+    // anything else there is not known
+    for (title, between) in [
+        ("Kauf", &["Teilausführung"][..]),
+        ("Kauf aus Kapitalmaßnahme", &[]),
+        ("Verkauf", &[ORDER]),
+        ("Verkauf Direkthandel", &[]),
+        ("Rücknahme Investmentfonds", &[ORDER]),
+    ] {
+        assert_eq!(read(&titled(title, between)), None, "{title}");
+    }
+}
+
+#[test]
+fn only_a_purchase_of_a_savings_plan_says_so() {
+    let text = |line: &str| {
+        let lines = replaced(purchase(DEPOT, "1/1.00"), "Ihr ETF-Sparplan Nr.", line);
+        read(&lines).unwrap().booking_text
+    };
+    assert_eq!(text("IHR ETF-SPARPLAN NR."), "Kauf (Sparplan)");
+    assert_eq!(text("Seite"), "Kauf");
+}
+
+#[test]
+fn a_file_with_several_statements_is_not_read() {
+    let one = || purchase(DEPOT, "123456/78.00");
+    for second in [
+        one(),
+        purchase(DEPOT, "123457/78.00"),
+        distribution(DEPOT),
+        titled("Ausgabe Investmentfonds", &[]),
+    ] {
+        assert_eq!(read(&[one(), second].concat()), None);
+    }
+}
+
+#[test]
+fn a_statement_next_to_one_with_an_unknown_title_is_not_read() {
+    // the same amounts, but another security, units and day
+    let mut unknown = distribution(DEPOT);
+    for (from, to) in [
+        ("Ausschüttung Investmentfonds", "Ertrag aus Umtausch"),
+        ("Stück 100,5", "Stück 7"),
+        (ISIN, "DE0000000000"),
+        ("15.06.2026", "01.06.2026"),
+    ] {
+        unknown = replaced(unknown, from, to);
+    }
+    let known = || distribution(DEPOT);
+    assert!(read(&known()).is_some());
+    // whole, only its table, only its day
+    for part in [&unknown[..], &unknown[1..9], &unknown[9..11]] {
+        assert_eq!(read(&[part, &known()].concat()), None, "{part:?}");
+        assert_eq!(read(&[&known(), part].concat()), None, "{part:?}");
+    }
+}
+
 #[test]
 fn gross_and_the_taxes_really_withheld_are_read_from_income() {
     let s = read(&dividend(DEPOT)).unwrap();
@@ -616,6 +695,34 @@ fn statements_an_older_version_stored_are_read_when_the_vault_opens() {
     crate::connectors::derive_stored_activities(&db).unwrap();
     drop(db);
     assert_eq!(b.drafts(DEPOT).len(), 1);
+}
+
+#[test]
+fn a_statement_an_older_version_could_not_read_is_offered_when_the_vault_opens() {
+    let b = dkb();
+    let doc = b.file(Some(DEPOT), &titled("Ausgabe Investmentfonds", &[]));
+    let db = b.v.db().unwrap();
+    db.execute(
+        "UPDATE settings SET value = json_set(value, '$.version', 1, '$.statement', NULL)
+          WHERE key = ?1",
+        [format!("{READ_KEY}{doc}")],
+    )
+    .unwrap();
+    assert!(drafts(&db, depot_id(&db)).unwrap().is_empty());
+    db.execute(
+        "UPDATE settings SET value = '4' WHERE key = 'activities.version'",
+        [],
+    )
+    .unwrap();
+    crate::connectors::derive_stored_activities(&db).unwrap();
+    assert_eq!(drafts(&db, depot_id(&db)).unwrap().len(), 1);
+}
+
+fn depot_id(db: &Connection) -> i64 {
+    db.query_row("SELECT id FROM accounts WHERE name = ?1", [DEPOT], |r| {
+        r.get(0)
+    })
+    .unwrap()
 }
 
 #[test]

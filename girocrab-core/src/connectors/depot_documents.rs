@@ -30,7 +30,7 @@ const ID_PREFIX: &str = "beleg:";
 /// Setting per document: what was read from it. Goes with the document (`documents::remove_stored`).
 pub(crate) const READ_KEY: &str = "doc.depot_activity.";
 /// Raise it when a parser learns something: every document is read again.
-const READ_VERSION: u32 = 1;
+const READ_VERSION: u32 = 2;
 
 /// How one bank words its statements. A bank gets a parser only with real, anonymised examples.
 struct StatementRule {
