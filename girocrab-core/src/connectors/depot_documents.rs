@@ -36,15 +36,16 @@ const READ_VERSION: u32 = 5;
 struct StatementRule {
     /// Names the bank in [`Statement::external_id`].
     bank: &'static str,
-    /// The activity in the text of a PDF (white space collapsed), `None` unless every part is there
-    /// and the amounts add up.
+    /// The activity in the text of a PDF, `None` unless every part is there and the amounts add up.
+    /// The text comes with its line breaks, as [`crate::pdf_text::extract`] returns it: a new line
+    /// for each piece the file positions, so one printed row may be several lines. A parser that
+    /// does not need the lines collapses the white space itself.
     parse: fn(text: &str) -> Option<Statement>,
 }
 
 impl StatementRule {
     fn read(&self, pdf: &[u8]) -> Option<Statement> {
-        let text = crate::pdf_text::extract(pdf);
-        (self.parse)(&text.split_whitespace().collect::<Vec<_>>().join(" "))
+        (self.parse)(&crate::pdf_text::extract(pdf))
     }
 }
 

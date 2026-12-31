@@ -22,6 +22,8 @@ macro_rules! regex {
 }
 
 fn parse(text: &str) -> Option<Statement> {
+    // the wording decides, not where a line ends
+    let text = &text.split_whitespace().collect::<Vec<_>>().join(" ");
     // The wording of a reversal or a correction is not known: leave anything like it alone. That
     // includes income the bank announces to correct later: the new statement would come on top.
     let lower = text.to_lowercase();

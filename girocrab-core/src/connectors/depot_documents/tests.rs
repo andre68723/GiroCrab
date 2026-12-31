@@ -151,7 +151,23 @@ fn replaced(mut lines: Vec<String>, from: &str, to: &str) -> Vec<String> {
 }
 
 fn read(lines: &[String]) -> Option<Statement> {
-    (dkb::RULE.parse)(&lines.join(" "))
+    (dkb::RULE.parse)(&lines.join("\n"))
+}
+
+#[test]
+fn a_parser_gets_the_text_with_its_lines() {
+    let rule = StatementRule {
+        bank: "test",
+        parse: |text| {
+            let mut s = read(&purchase(DEPOT, "1/1.00"))?;
+            s.name = text.into();
+            Some(s)
+        },
+    };
+    let text = rule.read(&glyph_pdf(&["Stück 2,5", "MUSTERFONDS  WELT"]));
+    let text = text.unwrap().name;
+    let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines, ["Stück 2,5", "MUSTERFONDS  WELT"]);
 }
 
 struct Bank {
