@@ -48,12 +48,23 @@ fn parse(text: &str) -> Option<Statement> {
 fn purchase(text: &str) -> Option<Statement> {
     let price = once(regex!(r"Ausführungskurs ([\d.]+,\d+) EUR"), text)?;
     let price = decimal(&price[1])?;
-    let value = cents(regex!(r"\bKurswert ([\d.]+,\d{2}) ?- EUR"), text)?;
-    let fees = cents(regex!(r"\bProvision ([\d.]+,\d{2}) ?- EUR"), text).unwrap_or(0);
-    let total = cents(regex!(r"Ausmachender Betrag ([\d.]+,\d{2}) ?- EUR"), text)?;
+    // nothing but known costs between the value and the total: unknown ones could cancel out
+    let sums = regex!(
+        r"\bKurswert ([\d.]+,\d{2}) ?- EUR ((?:(?:Provision|Transaktionsentgelt Börse|Übertragungs-/Liefergebühr|Fremde Auslagen|Eigene Spesen|Fremde Abwicklungsgebühr für die Umschreibung von Namensaktien|Finanztransaktionssteuer) [\d.]+,\d{2} ?- EUR )*)Ausmachender Betrag ([\d.]+,\d{2}) ?- EUR"
+    );
+    let sums = once(sums, text)?;
+    let (value, total) = (parse_cents(&sums[1]).ok()?, parse_cents(&sums[3]).ok()?);
+    let (mut fees, mut taxes) = (0, 0);
+    for cost in regex!(r"(\D+) ([\d.]+,\d{2}) ?- EUR ").captures_iter(&sums[2]) {
+        let kind = if &cost[1] == "Finanztransaktionssteuer" {
+            &mut taxes
+        } else {
+            &mut fees
+        };
+        *kind += parse_cents(&cost[2]).ok()?;
+    }
     let mut s = common(text)?;
-    // other fees, accrued interest: not known by name, so the sum does not match
-    if value + fees != total {
+    if value + fees + taxes != total {
         return None;
     }
     // units are rounded to four decimals
@@ -67,6 +78,7 @@ fn purchase(text: &str) -> Option<Statement> {
     s.price_cents = (price * 100.0).round() as i64;
     s.value_cents = value;
     s.fees_cents = fees;
+    s.taxes_cents = taxes;
     // "Ihr ETF-Sparplan Nr. 1", in capitals on older statements
     let plan = text.to_lowercase().contains("sparplan");
     s.booking_text = if plan { "Kauf (Sparplan)" } else { "Kauf" }.into();

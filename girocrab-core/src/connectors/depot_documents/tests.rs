@@ -356,6 +356,85 @@ fn every_kind_of_purchase_is_read() {
     }
 }
 
+/// The purchase with more costs after the Provision, and their sum in the total.
+fn with_costs(costs: &[(&str, &str)], total: &str) -> Vec<String> {
+    let mut lines = replaced(purchase(DEPOT, "1/1.00"), "1.001,81-", total);
+    let at = lines
+        .iter()
+        .position(|l| l == "Ausmachender Betrag")
+        .unwrap();
+    let more = costs
+        .iter()
+        .flat_map(|(name, amount)| [*name, *amount, "EUR"]);
+    lines.splice(at..at, more.map(String::from));
+    lines
+}
+
+#[test]
+fn every_known_cost_of_a_purchase_counts() {
+    let exchange = [
+        ("Transaktionsentgelt Börse", "0,83-"),
+        ("Übertragungs-/Liefergebühr", "0,15-"),
+    ];
+    let abroad = [("Fremde Auslagen", "7,40-"), ("Eigene Spesen", "12,00-")];
+    let shares = [(
+        "Fremde Abwicklungsgebühr für die Umschreibung von Namensaktien",
+        "0,70-",
+    )];
+    for (costs, total, fees) in [
+        (&exchange[..], "1.002,79-", 2_48),
+        (&abroad, "1.021,21-", 20_90),
+        (&shares, "1.002,51-", 2_20),
+    ] {
+        let s = read(&with_costs(costs, total)).unwrap();
+        assert_eq!(
+            (s.value_cents, s.fees_cents, s.taxes_cents),
+            (1_000_31, fees, 0)
+        );
+    }
+    // a tax is no fee
+    let s = read(&with_costs(
+        &[("Finanztransaktionssteuer", "3,00-")],
+        "1.004,81-",
+    ));
+    let s = s.unwrap();
+    assert_eq!((s.fees_cents, s.taxes_cents), (1_50, 3_00));
+}
+
+#[test]
+fn a_purchase_with_a_cost_nobody_knows_is_not_read() {
+    for (name, total) in [
+        ("Sonstiges Entgelt", "1.002,64-"),
+        ("Stückzinsen für 12 Tage per 07.10.2026", "1.002,64-"),
+        // known, but the total leaves it out
+        ("Fremde Auslagen", "1.001,81-"),
+    ] {
+        assert_eq!(read(&with_costs(&[(name, "0,83-")], total)), None, "{name}");
+    }
+    // two that cancel out: the total is right, but what they are is not known
+    let costs = [("Sonstiges Entgelt", "5,00-"), ("Erstattung", "5,00+")];
+    assert_eq!(read(&with_costs(&costs, "1.001,81-")), None);
+}
+
+#[test]
+fn the_tax_on_a_purchase_is_part_of_its_cash_booking() {
+    let b = dkb();
+    b.fetch(&[RemoteTransaction {
+        account_ref: "giro".into(),
+        external_id: "b1".into(),
+        booking_date: "2026-10-07".into(),
+        value_date: "2026-10-07".into(),
+        amount_cents: -1_004_81,
+        currency: "EUR".into(),
+        purpose: "Wertpapierkauf".into(),
+        ..Default::default()
+    }]);
+    let lines = with_costs(&[("Finanztransaktionssteuer", "3,00-")], "1.004,81-");
+    let doc = b.file(Some(DEPOT), &lines);
+    assert_eq!(b.approve(DEPOT, &[doc]), 1);
+    assert!(b.activities(DEPOT)[0].cash_transaction_id.is_some());
+}
+
 #[test]
 fn only_a_purchase_of_a_savings_plan_says_so() {
     let text = |line: &str| {
