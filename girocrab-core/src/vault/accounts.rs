@@ -899,24 +899,24 @@ impl Vault {
         depot_documents::sources(&*self.db()?, account_id)
     }
 
-    /// Makes the drafts read from `document_ids` activities of the depot. Returns the
+    /// Makes the drafts `external_ids` activities of the depot. Returns the
     /// `external_id`s of the new activities: another device may have decided on some meanwhile.
     pub fn approve_security_drafts(
         &self,
         account_id: i64,
-        document_ids: Vec<i64>,
+        external_ids: Vec<String>,
     ) -> Result<Vec<String>, CoreError> {
-        self.decide_security_drafts(account_id, &document_ids, true)
+        self.decide_security_drafts(account_id, &external_ids, true)
     }
 
-    /// Puts the drafts read from `document_ids` aside; "Dokumente neu einsortieren" brings them
+    /// Puts the drafts `external_ids` aside; "Dokumente neu einsortieren" brings them
     /// back. Returns how many.
     pub fn reject_security_drafts(
         &self,
         account_id: i64,
-        document_ids: Vec<i64>,
+        external_ids: Vec<String>,
     ) -> Result<u32, CoreError> {
-        let rejected = self.decide_security_drafts(account_id, &document_ids, false)?;
+        let rejected = self.decide_security_drafts(account_id, &external_ids, false)?;
         Ok(rejected.len() as u32)
     }
 
@@ -961,12 +961,12 @@ impl Vault {
     fn decide_security_drafts(
         &self,
         account_id: i64,
-        document_ids: &[i64],
+        external_ids: &[String],
         approve: bool,
     ) -> Result<Vec<String>, CoreError> {
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
-        let decided = depot_documents::decide(&tx, account_id, document_ids, approve)?;
+        let decided = depot_documents::decide(&tx, account_id, external_ids, approve)?;
         tx.commit()?;
         Ok(decided)
     }

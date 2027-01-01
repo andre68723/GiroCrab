@@ -87,7 +87,8 @@ struct DepotDraftsCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 10)
             LazyVStack(spacing: 0) {
-                ForEach(showsAll ? drafts : Array(drafts.prefix(Self.shortList)), id: \.documentId) { draft in
+                // one document may give several
+                ForEach(showsAll ? drafts : Array(drafts.prefix(Self.shortList)), id: \.transaction.externalId) { draft in
                     Rectangle().fill(Theme.border).frame(height: 1)
                     row(draft)
                 }

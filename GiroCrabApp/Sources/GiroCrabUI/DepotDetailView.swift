@@ -686,15 +686,15 @@ extension DepotDetailView {
 
     /// Stores the user's decision; the reload then shows the drafts left and the new activities.
     private func decide(_ drafts: [SecurityDraft], approve: Bool) {
-        let id = account.id, documents = drafts.map(\.documentId), revision = model.vaultRevision
+        let id = account.id, chosen = drafts.map(\.transaction.externalId), revision = model.vaultRevision
         decidingDrafts = true
         Task {
             defer { decidingDrafts = false }
             do {
                 // only what this step approved: another device may have decided on some meanwhile
                 let approved: [String]? = try await model.vaultOffMain { vault in
-                    if approve { return try vault.approveSecurityDrafts(accountId: id, documentIds: documents) }
-                    _ = try vault.rejectSecurityDrafts(accountId: id, documentIds: documents)
+                    if approve { return try vault.approveSecurityDrafts(accountId: id, externalIds: chosen) }
+                    _ = try vault.rejectSecurityDrafts(accountId: id, externalIds: chosen)
                     return []
                 }
                 guard let approved else { return }

@@ -151,7 +151,49 @@ fn replaced(mut lines: Vec<String>, from: &str, to: &str) -> Vec<String> {
 }
 
 fn read(lines: &[String]) -> Option<Statement> {
-    (dkb::RULE.parse)(&lines.join("\n"))
+    let mut told = (dkb::RULE.parse)(&lines.join("\n"));
+    assert!(told.statements.len() < 2 && told.cancelled.is_empty());
+    told.statements.pop()
+}
+
+/// A bank that does not exist, whose documents list several activities and name cancelled ones.
+pub(super) const LIST_BLZ: &str = "99999999";
+pub(super) const LIST_RULE: StatementRule = StatementRule {
+    bank: "liste",
+    parse: list,
+};
+
+/// Lines of `Depot 1`, `Kauf <number> <units> <cents>`, `Ertrag <number> <units> <cents>` and
+/// `Storno <number>`.
+fn list(text: &str) -> Told {
+    let mut told = Told::default();
+    let mut depot = "";
+    for line in text.lines() {
+        match line.split_whitespace().collect::<Vec<_>>()[..] {
+            ["Depot", number] => depot = number,
+            [kind @ ("Kauf" | "Ertrag"), number, units, cents] => {
+                let mut s = read(&purchase(depot, number)).unwrap();
+                s.quantity = units.parse().unwrap();
+                s.value_cents = cents.parse().unwrap();
+                if kind == "Ertrag" {
+                    s.direction = "dividend".into();
+                }
+                told.statements.push(s);
+            }
+            ["Storno", number] => told.cancelled.push(Cancelled {
+                depot: depot.into(),
+                number: number.into(),
+            }),
+            _ => {}
+        }
+    }
+    told
+}
+
+fn lines(lines: &[&str]) -> Vec<String> {
+    let depot = format!("Depot {DEPOT}");
+    let all = [&[depot.as_str()], lines].concat();
+    all.into_iter().map(String::from).collect()
 }
 
 #[test]
@@ -159,13 +201,16 @@ fn a_parser_gets_the_text_with_its_lines() {
     let rule = StatementRule {
         bank: "test",
         parse: |text| {
-            let mut s = read(&purchase(DEPOT, "1/1.00"))?;
+            let mut s = read(&purchase(DEPOT, "1/1.00")).unwrap();
             s.name = text.into();
-            Some(s)
+            Told {
+                statements: vec![s],
+                ..Default::default()
+            }
         },
     };
     let text = rule.read(&glyph_pdf(&["Stück 2,5", "MUSTERFONDS  WELT"]));
-    let text = text.unwrap().name;
+    let text = &text.statements[0].name;
     let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
     assert_eq!(lines, ["Stück 2,5", "MUSTERFONDS  WELT"]);
 }
@@ -288,8 +333,15 @@ impl Bank {
     }
 
     fn approved(&self, depot: &str, documents: &[i64]) -> Vec<String> {
-        let ids = documents.to_vec();
+        let ids = self.drafts_of(depot, documents);
         self.v.approve_security_drafts(self.id(depot), ids).unwrap()
+    }
+
+    /// The `external_id`s of the drafts these documents give.
+    fn drafts_of(&self, depot: &str, documents: &[i64]) -> Vec<String> {
+        let mut all = self.drafts(depot);
+        all.retain(|d| documents.contains(&d.document_id));
+        all.into_iter().map(|d| d.transaction.external_id).collect()
     }
 
     /// Takes back the activities with these statement numbers.
@@ -308,7 +360,7 @@ impl Bank {
     }
 
     fn reject(&self, depot: &str, documents: &[i64]) -> u32 {
-        let ids = documents.to_vec();
+        let ids = self.drafts_of(depot, documents);
         self.v.reject_security_drafts(self.id(depot), ids).unwrap()
     }
 }
@@ -1109,7 +1161,7 @@ fn a_statement_an_older_version_could_not_read_is_offered_when_the_vault_opens()
     let doc = b.file(Some(DEPOT), &titled("Ausgabe Investmentfonds", &[]));
     let db = b.v.db().unwrap();
     db.execute(
-        "UPDATE settings SET value = json_set(value, '$.version', 1, '$.statement', NULL)
+        "UPDATE settings SET value = json_set(value, '$.version', 1, '$.told.statements', json('[]'))
           WHERE key = ?1",
         [format!("{READ_KEY}{doc}")],
     )
@@ -1391,4 +1443,228 @@ fn an_activity_the_bank_lists_has_no_document() {
     upsert(&b.v.db().unwrap(), depot, &listed).unwrap();
     b.file(Some(DEPOT), &dividend(DEPOT));
     assert_eq!(b.sources(DEPOT), [None], "{doc} is not its source");
+}
+
+/// Id and value of the open drafts, by number and part.
+fn open(b: &Bank) -> Vec<(String, i64)> {
+    let all = b.drafts(DEPOT).into_iter().map(|d| d.transaction);
+    let mut all: Vec<_> = all.map(|t| (t.external_id, t.value_cents)).collect();
+    all.sort_by_key(|(id, _)| {
+        (
+            id.rsplit(':').next().map(String::from),
+            id.len(),
+            id.clone(),
+        )
+    });
+    all
+}
+
+fn ids(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| format!("beleg:liste{id}")).collect()
+}
+
+#[test]
+fn every_activity_of_a_document_is_decided_on_its_own() {
+    let b = bank(LIST_BLZ);
+    let depot = b.id(DEPOT);
+    // an order in three parts, two of them alike, and another order
+    let doc = b.file(
+        Some(DEPOT),
+        &lines(&[
+            "Kauf A 2 100",
+            "Kauf A 2 100",
+            "Kauf A 3 150",
+            "Kauf B 1 50",
+        ]),
+    );
+    let all = ids(&[":A", "/2:A", "/3:A", ":B"]);
+    let shown: Vec<_> = open(&b).into_iter().map(|(id, _)| id).collect();
+    assert_eq!(shown, all);
+
+    let approve = |ids: &[String]| b.v.approve_security_drafts(depot, ids.to_vec()).unwrap();
+    assert_eq!(approve(&all[1..2]), all[1..2]);
+    assert_eq!(
+        b.v.reject_security_drafts(depot, all[2..3].to_vec())
+            .unwrap(),
+        1
+    );
+    assert_eq!(open(&b), [(all[0].clone(), 100), (all[3].clone(), 50)]);
+    assert_eq!(b.sources(DEPOT), [Some(doc)]);
+
+    // the rejected one comes back alone, and can be rejected alone
+    b.v.resort_portal_documents(b.conn).unwrap();
+    assert_eq!(open(&b).len(), 3);
+    b.v.reject_security_drafts(depot, all[..1].to_vec())
+        .unwrap();
+    assert_eq!(open(&b), [(all[2].clone(), 150), (all[3].clone(), 50)]);
+
+    assert_eq!(approve(&all), [all[2].clone(), all[3].clone()]);
+    assert_eq!(b.activities(DEPOT).len(), 3);
+    // taking one back opens only that one
+    b.v.undo_security_draft_approval(depot, all[1..2].to_vec())
+        .unwrap();
+    assert_eq!(open(&b), [(all[1].clone(), 100)]);
+}
+
+#[test]
+fn a_part_is_never_taken_for_another_number() {
+    let b = bank(LIST_BLZ);
+    let numbers = [
+        "Kauf A 1 10",
+        "Kauf A 1 20",
+        "Kauf A#2 1 30",
+        "Kauf 2:A 1 40",
+        "Kauf A/2 1 50",
+    ];
+    b.file(Some(DEPOT), &lines(&numbers));
+    let mut values: Vec<i64> = open(&b).into_iter().map(|(_, v)| v).collect();
+    values.sort();
+    assert_eq!(values, [10, 20, 30, 40, 50]);
+    b.file(Some(DEPOT), &lines(&["Storno A"]));
+    assert_eq!(open(&b).len(), 3);
+}
+
+#[test]
+fn a_document_about_two_depots_counts_for_both() {
+    let b = bank(LIST_BLZ);
+    let other = format!("Depot {OTHER_DEPOT}");
+    b.file(Some(OTHER_DEPOT), &[other.clone(), "Kauf X 1 70".into()]);
+    assert_eq!(b.drafts(OTHER_DEPOT).len(), 1);
+    // the order of one depot, a cancellation and an order of the other, added at the first
+    let file = [
+        lines(&["Kauf A 1 10"]),
+        vec![other, "Storno X".into(), "Kauf Y 1 80".into()],
+    ];
+    assert_eq!(b.import(DEPOT, &file.concat()), StatementImport::Draft);
+    assert_eq!(open(&b), [(ids(&[":A"])[0].clone(), 10)]);
+    let of_other = b.drafts(OTHER_DEPOT);
+    assert_eq!(of_other.len(), 1);
+    assert_eq!(of_other[0].transaction.value_cents, 80);
+
+    // rejected and the document deleted: another one that names both depots offers it again
+    b.v.reject_security_drafts(b.id(OTHER_DEPOT), ids(&[":Y"]))
+        .unwrap();
+    for d in b.v.list_all_documents(Default::default()).unwrap() {
+        b.v.delete_document(d.id).unwrap();
+    }
+    let file = [
+        lines(&["Storno A"]),
+        vec![format!("Depot {OTHER_DEPOT}"), "Kauf Y 1 80".into()],
+    ];
+    assert_eq!(b.import(DEPOT, &file.concat()), StatementImport::OtherDepot);
+    assert_eq!((open(&b).len(), b.drafts(OTHER_DEPOT).len()), (0, 1));
+}
+
+#[test]
+fn several_payments_in_one_document_do_not_hide_each_other() {
+    let b = bank(LIST_BLZ);
+    b.file(Some(DEPOT), &lines(&["Ertrag A 1 100", "Ertrag B 1 200"]));
+    assert_eq!(open(&b).len(), 2);
+    let depot = b.id(DEPOT);
+    b.v.approve_security_drafts(depot, ids(&[":A"])).unwrap();
+    assert_eq!(open(&b), [(ids(&[":B"])[0].clone(), 200)]);
+    // another document about the same day is still in doubt
+    b.file(Some(DEPOT), &lines(&["Ertrag C 1 300"]));
+    assert!(open(&b).is_empty());
+}
+
+#[test]
+fn documents_that_differ_in_the_parts_of_an_order_give_none() {
+    for approved in [false, true] {
+        let b = bank(LIST_BLZ);
+        let doc = b.file(Some(DEPOT), &lines(&["Kauf A 5 250"]));
+        if approved {
+            b.approve(DEPOT, &[doc]);
+            b.v.delete_document(doc).unwrap();
+        }
+        b.file(
+            Some(DEPOT),
+            &lines(&["Kauf A 2 100", "Kauf A 3 150", "Kauf B 1 50"]),
+        );
+        assert_eq!(open(&b), [(ids(&[":B"])[0].clone(), 50)], "{approved}");
+    }
+}
+
+#[test]
+fn a_cancelled_statement_is_no_draft_whichever_document_comes_first() {
+    let order = lines(&["Kauf A 2 100", "Kauf A 3 150", "Kauf AB 1 50"]);
+    let cancelled = lines(&["Storno A"]);
+    for cancelled_first in [false, true] {
+        let b = bank(LIST_BLZ);
+        let mut files = [&order, &cancelled];
+        if cancelled_first {
+            files.reverse();
+        }
+        let docs = files.map(|f| b.file(Some(DEPOT), f));
+        assert_eq!(open(&b), [(ids(&[":AB"])[0].clone(), 50)]);
+        // sorting the documents again does not bring it back, deleting the cancellation does
+        b.v.resort_portal_documents(b.conn).unwrap();
+        assert_eq!(open(&b).len(), 1);
+        b.v.delete_document(docs[usize::from(!cancelled_first)])
+            .unwrap();
+        assert_eq!(open(&b).len(), 3);
+    }
+}
+
+#[test]
+fn a_cancellation_counts_for_its_depot_only_and_finds_it_on_import() {
+    let b = bank(LIST_BLZ);
+    b.file(Some(DEPOT), &lines(&["Kauf A 2 100"]));
+    let other = format!("Depot {OTHER_DEPOT}");
+    let of_other = [other.clone(), "Kauf A 2 100".into()];
+    b.file(Some(OTHER_DEPOT), &of_other);
+    // added at the wrong depot
+    let result = b.import(DEPOT, &[other, "Storno A".into()]);
+    assert_eq!(result, StatementImport::NoDraft);
+    assert_eq!((open(&b).len(), b.drafts(OTHER_DEPOT).len()), (1, 0));
+}
+
+#[test]
+fn an_approved_activity_stays_when_its_statement_is_cancelled() {
+    let b = bank(LIST_BLZ);
+    let doc = b.file(Some(DEPOT), &lines(&["Ertrag A 1 100"]));
+    b.approve(DEPOT, &[doc]);
+    let before = b.activities(DEPOT);
+    // cancelled and settled again in one document
+    b.file(Some(DEPOT), &lines(&["Storno A", "Ertrag B 1 90"]));
+    let after = b.activities(DEPOT);
+    assert_eq!(after.len(), 1);
+    assert_eq!(
+        (after[0].id, after[0].value_cents, &after[0].external_id),
+        (before[0].id, 100, &before[0].external_id)
+    );
+    assert!(open(&b).is_empty(), "nothing on top of the approved one");
+    // the user takes it back: only the new one is offered
+    let depot = b.id(DEPOT);
+    b.v.undo_security_draft_approval(depot, ids(&[":A"]))
+        .unwrap();
+    assert_eq!(open(&b), [(ids(&[":B"])[0].clone(), 90)]);
+}
+
+#[test]
+fn a_cancellation_reaches_the_drafts_of_another_device() {
+    let (a, b) = (bank(LIST_BLZ), bank(LIST_BLZ));
+    a.file(Some(DEPOT), &lines(&["Kauf A 2 100"]));
+    b.merge(&a);
+    assert_eq!(open(&b).len(), 1);
+    a.file(Some(DEPOT), &lines(&["Storno A"]));
+    b.merge(&a);
+    assert!(open(&b).is_empty());
+}
+
+#[test]
+fn a_document_with_several_activities_is_imported_once() {
+    let b = bank(LIST_BLZ);
+    let file = lines(&["Kauf A 2 100", "Kauf A 3 150"]);
+    assert_eq!(b.import(DEPOT, &file), StatementImport::Draft);
+    b.v.reject_security_drafts(b.id(DEPOT), ids(&[":A"]))
+        .unwrap();
+    assert_eq!(b.import(DEPOT, &file), StatementImport::AlreadyStored);
+    assert_eq!(open(&b), [(ids(&["/2:A"])[0].clone(), 150)]);
+    // rejected and the document deleted: added again, both are offered
+    for d in b.v.list_all_documents(Default::default()).unwrap() {
+        b.v.delete_document(d.id).unwrap();
+    }
+    assert_eq!(b.import(DEPOT, &file), StatementImport::Draft);
+    assert_eq!(open(&b).len(), 2);
 }

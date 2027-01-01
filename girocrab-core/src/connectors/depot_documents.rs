@@ -30,23 +30,62 @@ const ID_PREFIX: &str = "beleg:";
 /// Setting per document: what was read from it. Goes with the document (`documents::remove_stored`).
 pub(crate) const READ_KEY: &str = "doc.depot_activity.";
 /// Raise it when a parser learns something: every document is read again.
-const READ_VERSION: u32 = 5;
+const READ_VERSION: u32 = 6;
 
 /// How one bank words its statements. A bank gets a parser only with real, anonymised examples.
 struct StatementRule {
     /// Names the bank in [`Statement::external_id`].
     bank: &'static str,
-    /// The activity in the text of a PDF, `None` unless every part is there and the amounts add up.
+    /// What the text of a PDF says, nothing unless every part is there and the amounts add up.
     /// The text comes with its line breaks, as [`crate::pdf_text::extract`] returns it: a new line
     /// for each piece the file positions, so one printed row may be several lines. A parser that
     /// does not need the lines collapses the white space itself.
-    parse: fn(text: &str) -> Option<Statement>,
+    parse: fn(text: &str) -> Told,
 }
 
 impl StatementRule {
-    fn read(&self, pdf: &[u8]) -> Option<Statement> {
-        (self.parse)(&crate::pdf_text::extract(pdf))
+    fn read(&self, pdf: &[u8]) -> Told {
+        let mut told = (self.parse)(&crate::pdf_text::extract(pdf));
+        for i in 0..told.statements.len() {
+            let (before, rest) = told.statements.split_at_mut(i);
+            let same = |s: &&Statement| s.is_about(&rest[0].depot, &rest[0].number);
+            rest[0].part = before.iter().filter(same).count() as u32;
+        }
+        told
     }
+}
+
+/// What one document says.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+struct Told {
+    /// Each entry becomes a draft of its own. Partial executions of one order keep its number:
+    /// several entries of one document with the same number are told apart by their order.
+    statements: Vec<Statement>,
+    /// Statements that no longer count, all parts of them. Their drafts go, whichever document is
+    /// read first; what the user approved stays.
+    cancelled: Vec<Cancelled>,
+}
+
+impl Told {
+    /// The depots it names, without leading zeros.
+    fn depots(&self) -> Vec<&str> {
+        let mut all: Vec<&str> = (self.statements.iter().map(|s| s.depot.as_str()))
+            .chain(self.cancelled.iter().map(|c| c.depot.as_str()))
+            .map(bare)
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+}
+
+/// The statement a document takes back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Cancelled {
+    /// Two depots may use the same number.
+    depot: String,
+    /// [`Statement::number`] as the cancelled statement has it.
+    number: String,
 }
 
 /// What a statement says.
@@ -54,6 +93,8 @@ impl StatementRule {
 struct Statement {
     /// The bank's own number of the order or payment.
     number: String,
+    /// How many entries of the document with this number come before it. Set after parsing.
+    part: u32,
     depot: String,
     direction: String,
     booking_date: String,
@@ -76,15 +117,26 @@ struct Read {
     version: u32,
     /// Size of the file it was read from: another file under this id is read again.
     size: i64,
-    statement: Option<Statement>,
-    /// Offered again although it was rejected ([`read_again`]).
-    #[serde(default)]
-    again: bool,
+    told: Told,
+    /// [`key`] of those offered again although they were rejected ([`read_again`]).
+    again: Vec<String>,
 }
 
 impl Statement {
     fn external_id(&self, rule: &StatementRule) -> String {
-        format!("{ID_PREFIX}{}:{}", rule.bank, self.number)
+        // the part comes before the number: that may hold any character
+        match self.part {
+            0 => format!("{ID_PREFIX}{}:{}", rule.bank, self.number),
+            n => format!("{ID_PREFIX}{}/{}:{}", rule.bank, n + 1, self.number),
+        }
+    }
+
+    fn key(&self, rule: &StatementRule) -> String {
+        key(&self.depot, &self.external_id(rule))
+    }
+
+    fn is_about(&self, depot: &str, number: &str) -> bool {
+        bare(&self.depot) == bare(depot) && self.number == number
     }
 
     /// Whether `activity` was approved from a statement with this content.
@@ -124,8 +176,23 @@ impl Statement {
 fn rule_for(connector: &str) -> Option<StatementRule> {
     match ConnectorKind::fints_blz(connector) {
         Some(super::fints::mailbox::DKB_BLZ) => Some(dkb::RULE),
+        #[cfg(test)]
+        Some(tests::LIST_BLZ) => Some(tests::LIST_RULE),
         _ => None,
     }
+}
+
+/// Names a draft within a login, where two depots may use the same number.
+fn key(depot: &str, external_id: &str) -> String {
+    format!("{}:{external_id}", bare(depot))
+}
+
+/// Whether `external_id` is the statement `number` or one of its parts.
+fn is_part(external_id: &str, number: &str) -> bool {
+    external_id
+        .strip_prefix(ID_PREFIX)
+        .and_then(|id| id.split_once(':'))
+        .is_some_and(|(_, n)| n == number)
 }
 
 /// Without the leading zeros a bank may or may not print.
@@ -185,8 +252,8 @@ pub(super) fn read_new(conn: &Connection, connection_id: i64) -> CoreResult<()> 
         let read = Read {
             version: READ_VERSION,
             size,
-            statement: rule.read(&bytes),
-            again: stored.is_some_and(|r| r.again),
+            told: rule.read(&bytes),
+            again: stored.map(|r| r.again).unwrap_or_default(),
         };
         save(conn, id, &read)?;
     }
@@ -224,12 +291,9 @@ fn save(conn: &Connection, document_id: i64, read: &Read) -> CoreResult<()> {
 /// was rejected is offered once more. Approved activities stay. Returns the number of drafts.
 pub(crate) fn read_again(conn: &Connection, connection_id: i64) -> CoreResult<u32> {
     // a document at no account may belong to another bank: its decisions stay
-    if connector_of(conn, connection_id)?
-        .and_then(|c| rule_for(&c))
-        .is_none()
-    {
+    let Some(rule) = connector_of(conn, connection_id)?.and_then(|c| rule_for(&c)) else {
         return Ok(0);
-    }
+    };
     let documents: Vec<(i64, String)> = conn
         .prepare(
             "SELECT d.id, s.value FROM booking_documents d
@@ -241,13 +305,21 @@ pub(crate) fn read_again(conn: &Connection, connection_id: i64) -> CoreResult<u3
             Ok((r.get(0)?, r.get(1)?))
         })?
         .collect::<Result<_, _>>()?;
+    let mut ids = HashSet::new();
     for (id, value) in documents {
         if let Ok(mut read) = serde_json::from_str::<Read>(&value) {
-            (read.version, read.again) = (0, true);
+            read.version = 0;
+            save(conn, id, &read)?;
+        }
+        ids.insert(id);
+    }
+    read_new(conn, connection_id)?;
+    for (id, mut read) in reads(conn)? {
+        if ids.contains(&id) {
+            read.again = read.told.statements.iter().map(|s| s.key(&rule)).collect();
             save(conn, id, &read)?;
         }
     }
-    read_new(conn, connection_id)?;
     let depots: Vec<i64> = conn
         .prepare(
             "SELECT id FROM accounts
@@ -310,46 +382,76 @@ pub(crate) fn drafts(conn: &Connection, depot: i64) -> CoreResult<Vec<SecurityDr
         decided.insert(id, live);
     }
 
-    // a document filed at another depot contradicts the number it names
-    let documents: Vec<(i64, String, String)> = conn
+    let documents: Vec<(i64, String, String, Option<String>)> = conn
         .prepare(
-            "SELECT d.id, d.title, s.value FROM booking_documents d
+            "SELECT d.id, d.title, s.value,
+                    CASE WHEN a.kind = 'brokerage' AND a.id != ?3 THEN a.account_number END
+               FROM booking_documents d
                JOIN settings s ON s.key = ?2 || d.id
                LEFT JOIN accounts a ON a.id = d.account_id
-              WHERE d.account_id IS NULL OR d.account_id = ?3
-                 OR (a.connection_id = ?1 AND a.kind != 'brokerage')
+              WHERE d.account_id IS NULL OR a.connection_id = ?1
               ORDER BY d.id",
         )?
         .query_map(params![connection, READ_KEY, depot], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<Result<_, _>>()?;
     let mut found: Vec<(i64, String, Statement)> = Vec::new();
+    let mut cancelled: HashSet<String> = HashSet::new();
+    // what the first document with a number says under it
+    let mut first: HashMap<String, Vec<Statement>> = HashMap::new();
     // two documents with one number and different content: neither can be trusted
     let mut contradicted: HashSet<String> = HashSet::new();
-    for (id, title, value) in documents {
+    let mut of_document: HashMap<i64, HashSet<String>> = HashMap::new();
+    for (id, title, value, filed_at) in documents {
         let Some(read) = serde_json::from_str::<Read>(&value).ok() else {
             continue;
         };
-        let Some(statement) = read.statement else {
-            continue;
-        };
-        if bare(&statement.depot) != bare(&number) {
-            continue;
-        }
-        match decided.get(&statement.external_id(&rule)) {
-            Some(true) => continue,
-            Some(false) if !read.again => continue,
-            _ => {}
-        }
-        match found.iter().find(|(_, _, s)| s.number == statement.number) {
-            Some((_, _, first)) if *first == statement => {}
-            Some(_) => {
-                contradicted.insert(statement.number);
+        // filed at another depot, it contradicts the number it names, unless it names that one too
+        let misfiled = filed_at.is_some_and(|at| !read.told.depots().contains(&bare(&at)));
+        let named = read.told.cancelled.into_iter();
+        cancelled.extend(
+            named
+                .filter(|c| bare(&c.depot) == bare(&number))
+                .map(|c| c.number),
+        );
+        let mut by_number: HashMap<String, Vec<Statement>> = HashMap::new();
+        for statement in read.told.statements {
+            if misfiled || bare(&statement.depot) != bare(&number) {
+                continue;
             }
-            None => found.push((id, title, statement)),
+            let external_id = statement.external_id(&rule);
+            let parts = by_number.entry(statement.number.clone()).or_default();
+            parts.push(statement.clone());
+            let open = match decided.get(&external_id) {
+                Some(true) => false,
+                Some(false) => read.again.contains(&statement.key(&rule)),
+                None => true,
+            };
+            if open
+                && !found
+                    .iter()
+                    .any(|(_, _, s)| s.external_id(&rule) == external_id)
+            {
+                found.push((id, title.clone(), statement));
+            }
+            of_document.entry(id).or_default().insert(external_id);
+        }
+        for (number, parts) in by_number {
+            // a part approved from a document that said something else
+            let other = approved.iter().any(|t| {
+                is_part(&t.external_id, &number)
+                    && !parts
+                        .iter()
+                        .any(|s| s.external_id(&rule) == t.external_id && s.says(t))
+            });
+            if other || first.get(&number).is_some_and(|f| *f != parts) {
+                contradicted.insert(number.clone());
+            }
+            first.entry(number).or_insert(parts);
         }
     }
+    found.retain(|(_, _, s)| !cancelled.contains(&s.number));
     let mut told = approved;
     told.extend(
         found
@@ -372,11 +474,12 @@ pub(crate) fn drafts(conn: &Connection, depot: i64) -> CoreResult<Vec<SecurityDr
             listed.swap_remove(i);
             continue;
         }
-        // told once more under another number: nobody can say which one counts
+        // told once more by another document, under another number: nobody can say which one counts
+        let beside = &of_document[&document_id];
         if told
             .iter()
             .chain(&listed)
-            .any(|t| t.external_id != transaction.external_id && same_payment(&transaction, t))
+            .any(|t| !beside.contains(&t.external_id) && same_payment(&transaction, t))
         {
             continue;
         }
@@ -432,23 +535,24 @@ fn net_cents(t: &SecurityTransaction) -> i64 {
     }
 }
 
-/// Turns the drafts of `documents` into activities of `depot` (`approve`), or puts them aside.
+/// Turns the drafts `external_ids` into activities of `depot` (`approve`), or puts them aside.
 /// What is no draft (any more) is left out. Returns the `external_id`s of those it decided on.
 pub(crate) fn decide(
     conn: &Connection,
     depot: i64,
-    documents: &[i64],
+    external_ids: &[String],
     approve: bool,
 ) -> CoreResult<Vec<String>> {
     let mut decided = Vec::new();
+    let number = account_number(conn, depot)?;
     for draft in drafts(conn, depot)? {
-        if !documents.contains(&draft.document_id) {
+        if !external_ids.contains(&draft.transaction.external_id) {
             continue;
         }
         upsert(conn, depot, &draft.transaction)?;
         if !approve {
             withdraw(conn, depot, &draft.transaction.external_id)?;
-            forget_again(conn, draft.document_id)?;
+            forget_again(conn, &key(&number, &draft.transaction.external_id))?;
         }
         decided.push(draft.transaction.external_id);
     }
@@ -482,17 +586,15 @@ pub(crate) fn undo_approval(
             undone.insert(id.as_str());
         }
     }
-    let number: String = conn.query_row(
-        "SELECT account_number FROM accounts WHERE id = ?1",
-        [depot],
-        |r| r.get(0),
-    )?;
+    let number = account_number(conn, depot)?;
     for (document, mut read) in reads(conn)? {
-        let told = read.statement.as_ref().is_some_and(|s| {
-            bare(&s.depot) == bare(&number) && undone.contains(s.external_id(&rule).as_str())
-        });
-        if told {
-            read.again = true;
+        let told: Vec<String> = (read.told.statements.iter())
+            .filter(|s| bare(&s.depot) == bare(&number))
+            .filter(|s| undone.contains(s.external_id(&rule).as_str()))
+            .map(|s| s.key(&rule))
+            .collect();
+        if !told.is_empty() {
+            read.again.extend(told);
             save(conn, document, &read)?;
         }
     }
@@ -500,7 +602,7 @@ pub(crate) fn undo_approval(
 }
 
 /// Stores a PDF the user picked at `depot` and reads it at once. It is filed at the depot of the
-/// login it names, at `depot` when it names none of them.
+/// login it names, at `depot` when it names none of them or several.
 pub(crate) fn import(
     conn: &Connection,
     depot: i64,
@@ -516,39 +618,55 @@ pub(crate) fn import(
     if !pdf.starts_with(b"%PDF") {
         return Err(CoreError::invalid(tr("Die Datei ist kein PDF.")));
     }
-    let statement = rule.read(pdf);
-    let mut named_depot = None;
-    if let Some(s) = &statement {
-        let named: Vec<i64> = conn
-            .prepare(
-                "SELECT id, account_number FROM accounts
-                  WHERE connection_id = ?1 AND kind = 'brokerage' AND deleted_ms IS NULL",
-            )?
-            .query_map([login], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .filter(|(_, number)| bare(number) == bare(&s.depot))
-            .map(|(id, _)| id)
-            .collect();
-        if let [only] = named[..] {
-            named_depot = Some(only);
-        }
-    }
-    let at = named_depot.unwrap_or(depot);
-    let external_id = statement.as_ref().map(|s| s.external_id(&rule));
-    let offered = || -> CoreResult<bool> {
-        let all = drafts(conn, at)?;
-        Ok(all
-            .iter()
-            .any(|d| Some(&d.transaction.external_id) == external_id.as_ref()))
+    let told = rule.read(pdf);
+    let depots: Vec<(i64, String)> = conn
+        .prepare(
+            "SELECT id, account_number FROM accounts
+              WHERE connection_id = ?1 AND kind = 'brokerage' AND deleted_ms IS NULL",
+        )?
+        .query_map([login], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let depot_of = |name: &str| {
+        let mut all = depots.iter().filter(|(_, n)| bare(n) == bare(name));
+        all.next()
+            .filter(|_| all.next().is_none())
+            .map(|(id, _)| *id)
     };
-    let result = |new_draft: bool, otherwise| match new_draft {
-        true if at == depot => StatementImport::Draft,
-        true => StatementImport::OtherDepot,
-        false => otherwise,
+    let named: Vec<i64> = told.depots().into_iter().filter_map(depot_of).collect();
+    let named_depot = match told.depots()[..] {
+        [name] => depot_of(name),
+        _ => None,
+    };
+    let at = named_depot.unwrap_or(depot);
+    let external_ids: Vec<String> = (told.statements.iter())
+        .map(|s| s.external_id(&rule))
+        .collect();
+    // how many of its drafts are open at `depot` and at the others it names
+    let offered = || -> CoreResult<(usize, usize)> {
+        let (mut here, mut elsewhere) = (0, 0);
+        for &id in &named {
+            let mut all = drafts(conn, id)?;
+            all.retain(|d| external_ids.contains(&d.transaction.external_id));
+            if id == depot {
+                here += all.len();
+            } else {
+                elsewhere += all.len();
+            }
+        }
+        Ok((here, elsewhere))
+    };
+    let before = offered()?;
+    let result = |otherwise| -> CoreResult<StatementImport> {
+        let after = offered()?;
+        Ok(if after.0 > before.0 {
+            StatementImport::Draft
+        } else if after.1 > before.1 {
+            StatementImport::OtherDepot
+        } else {
+            otherwise
+        })
     };
     if let Some(document) = crate::documents::same_file(conn, pdf)? {
-        let before = offered()?;
         // filed at another depot than it names, it would never be offered
         if let Some(named) = named_depot
             && filed_at_another_depot(conn, document, named)?
@@ -557,10 +675,7 @@ pub(crate) fn import(
         }
         // added elsewhere in the app, maybe not read yet
         read_new(conn, login)?;
-        return Ok(result(
-            !before && offered()?,
-            StatementImport::AlreadyStored,
-        ));
+        return result(StatementImport::AlreadyStored);
     }
     let today = crate::dates::today_iso();
     let document = crate::documents::insert_doc(
@@ -573,7 +688,7 @@ pub(crate) fn import(
         file_name,
         pdf,
         "",
-        statement.as_ref().map_or(&today, |s| &s.booking_date),
+        (told.statements.first()).map_or(&today, |s| &s.booking_date),
     )?;
     let Some(document) = document else {
         return Ok(StatementImport::AlreadyStored);
@@ -582,26 +697,28 @@ pub(crate) fn import(
     crate::documents::mark_seen(conn, &[document], true)?;
     // Rejected earlier and its document deleted since: adding it asks once more. A copy of a
     // document that is still there changes nothing.
-    let rejected: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM security_transactions
-                        WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NOT NULL)",
-        params![at, external_id],
-        |r| r.get(0),
-    )?;
-    let again = rejected
-        && !reads(conn)?.iter().any(|(_, read)| {
-            let told = read.statement.as_ref().zip(statement.as_ref());
-            told.is_some_and(|(a, b)| a.number == b.number && bare(&a.depot) == bare(&b.depot))
-        });
+    let stored = reads(conn)?;
+    let others = stored.iter().flat_map(|(_, r)| &r.told.statements);
+    let mut again = Vec::new();
+    for s in &told.statements {
+        let rejected: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM security_transactions
+                            WHERE account_id = ?1 AND external_id = ?2 AND deleted_ms IS NOT NULL)",
+            params![depot_of(&s.depot), s.external_id(&rule)],
+            |r| r.get(0),
+        )?;
+        if rejected && !others.clone().any(|o| o.is_about(&s.depot, &s.number)) {
+            again.push(s.key(&rule));
+        }
+    }
     let read = Read {
         version: READ_VERSION,
         size: pdf.len() as i64,
-        statement,
+        told,
         again,
     };
     save(conn, document, &read)?;
-    let new_draft = drafts(conn, at)?.iter().any(|d| d.document_id == document);
-    Ok(result(new_draft, StatementImport::NoDraft))
+    result(StatementImport::NoDraft)
 }
 
 fn filed_at_another_depot(conn: &Connection, document: i64, depot: i64) -> CoreResult<bool> {
@@ -626,19 +743,17 @@ pub(crate) fn sources(conn: &Connection, depot: i64) -> CoreResult<HashMap<i64, 
     let Some(rule) = connector_of_account(conn, depot)?.and_then(|(_, c)| rule_for(&c)) else {
         return Ok(out);
     };
-    let number: String = conn.query_row(
-        "SELECT account_number FROM accounts WHERE id = ?1",
-        [depot],
-        |r| r.get(0),
-    )?;
+    let number = account_number(conn, depot)?;
     let mut stored = reads(conn)?;
     stored.sort_by_key(|(id, _)| *id);
     // several documents may carry one number
     let mut told: HashMap<String, Vec<(i64, Statement)>> = HashMap::new();
     for (id, read) in stored {
         // another depot may use the same number for a statement
-        if let Some(s) = read.statement.filter(|s| bare(&s.depot) == bare(&number)) {
-            told.entry(s.external_id(&rule)).or_default().push((id, s));
+        for s in read.told.statements {
+            if bare(&s.depot) == bare(&number) {
+                told.entry(s.external_id(&rule)).or_default().push((id, s));
+            }
         }
     }
     for activity in activities {
@@ -663,6 +778,14 @@ fn connector_of_account(conn: &Connection, depot: i64) -> CoreResult<Option<(i64
         .optional()?)
 }
 
+fn account_number(conn: &Connection, depot: i64) -> CoreResult<String> {
+    Ok(conn.query_row(
+        "SELECT account_number FROM accounts WHERE id = ?1",
+        [depot],
+        |r| r.get(0),
+    )?)
+}
+
 /// What was read from every stored document.
 fn reads(conn: &Connection) -> CoreResult<Vec<(i64, Read)>> {
     let stored: Vec<(String, String)> = conn
@@ -678,15 +801,12 @@ fn reads(conn: &Connection) -> CoreResult<Vec<(i64, Read)>> {
         .collect())
 }
 
-/// Ends the second offer of [`read_again`], also for a copy of the document.
-fn forget_again(conn: &Connection, document_id: i64) -> CoreResult<()> {
-    let mut reads = reads(conn)?;
-    let rejected = reads.iter().find(|(id, _)| *id == document_id);
-    let rejected = rejected.and_then(|(_, r)| r.statement.clone());
-    for (id, read) in &mut reads {
-        if read.again && read.statement == rejected {
-            read.again = false;
-            save(conn, *id, read)?;
+/// Ends the second offer of [`read_again`] for one draft, also in a copy of its document.
+fn forget_again(conn: &Connection, key: &str) -> CoreResult<()> {
+    for (id, mut read) in reads(conn)? {
+        if read.again.iter().any(|k| k == key) {
+            read.again.retain(|k| k != key);
+            save(conn, id, &read)?;
         }
     }
     Ok(())

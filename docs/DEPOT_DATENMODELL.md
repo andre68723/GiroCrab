@@ -89,6 +89,12 @@ Umsätze eines Depots, getrennt von den Geldbuchungen (`transactions`).
   Nennen zwei Quellen mit verschiedenen Nummern einen Ertrag desselben Wertpapiers am selben Tag, gibt es keinen
   Vorschlag: Der zweite Beleg kann eine Neuabrechnung sein. Käufe behalten ihre Auftragsnummer und sind nicht betroffen.
   Belege, die der Abgleich bringt, liest jedes Gerät gleich danach selbst.
+  Ein Parser liefert `Told`: eine Liste von Umsätzen und die Nummern stornierter Abrechnungen. Jeder Umsatz ist ein eigener
+  Vorschlag und wird über seine `external_id` einzeln entschieden. Steht eine Nummer in einem Beleg mehrfach
+  (Teilausführungen), heißen sie `beleg:<Bank>:<Nummer>`, `beleg:<Bank>/2:<Nummer>` und so weiter. Nennen zwei Belege dazu
+  Verschiedenes, gibt es für sie keinen Vorschlag. Ein Storno nimmt alle offenen Vorschläge der Nummer im genannten Depot
+  weg, gleich welcher Beleg zuerst gelesen wird. Übernommene Aktivitäten ändert es nicht; einen Hinweis darauf zeigt die
+  App noch nicht. Der DKB-Parser meldet weder Teilausführungen noch Stornos, weil ihr Aufbau nicht bekannt ist.
 - **Trade Republic**: Die Richtung kommt aus dem Ereignis der Umsatzzeile, nicht aus dem Namen des Wertpapiers.
   `trade_republic::repair_directions` berichtigt ältere Zeilen aus `booking_text`.
 - Alle Ableitungen und die Berichtigung laufen bei jedem Abruf und einmal je Regelstand beim Öffnen oder Wiederherstellen des

@@ -476,10 +476,11 @@ pub struct SecurityTransaction {
 #[derive(Debug, Clone, uniffi::Record)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SecurityDraft {
-    /// The document it was read from; also names the draft in `approve_security_drafts`.
+    /// The document it was read from; one document may give several drafts.
     pub document_id: i64,
     pub document_title: String,
-    /// What approving it stores; `id` and `account_id` are 0.
+    /// What approving it stores; `id` and `account_id` are 0. Its `external_id` names the draft in
+    /// `approve_security_drafts`.
     pub transaction: SecurityTransaction,
 }
 

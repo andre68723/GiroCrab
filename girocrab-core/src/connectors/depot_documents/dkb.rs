@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use super::{Statement, StatementRule};
+use super::{Statement, StatementRule, Told};
 use crate::models::SecurityDirection;
 use crate::money::parse_cents;
 
@@ -21,7 +21,15 @@ macro_rules! regex {
     }};
 }
 
-fn parse(text: &str) -> Option<Statement> {
+fn parse(text: &str) -> Told {
+    Told {
+        statements: statement(text).into_iter().collect(),
+        // how the bank words a reversal and which number it names is not known
+        cancelled: Vec::new(),
+    }
+}
+
+fn statement(text: &str) -> Option<Statement> {
     // the wording decides, not where a line ends
     let text = &text.split_whitespace().collect::<Vec<_>>().join(" ");
     // The wording of a reversal or a correction is not known: leave anything like it alone. That
@@ -174,6 +182,7 @@ fn common(text: &str) -> Option<Statement> {
     let quantity = decimal(&c[1]).filter(|q| *q > 0.0)?;
     Some(Statement {
         number: String::new(),
+        part: 0,
         depot: only(regex!(r"Depotnummer (\d+)"), text)?,
         direction: String::new(),
         booking_date: String::new(),

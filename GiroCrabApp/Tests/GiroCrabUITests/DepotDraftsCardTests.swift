@@ -6,8 +6,8 @@ import XCTest
 /// Activities read from PDF statements that wait for approval (#2250). All data is made up.
 @MainActor
 final class DepotDraftsCardTests: XCTestCase {
-    private func draft(_ id: Int64) -> SecurityDraft {
-        SecurityDraft(documentId: id, documentTitle: "Abrechnung", transaction: SecurityTransaction(
+    private func draft(_ id: Int64, document: Int64? = nil) -> SecurityDraft {
+        SecurityDraft(documentId: document ?? id, documentTitle: "Abrechnung", transaction: SecurityTransaction(
             id: 0, accountId: 0, externalId: "beleg:dkb:\(id)", bookingDate: "2026-10-05", settlementDate: "2026-10-07",
             isin: "IE00B0000000", wkn: "A0B1C2", name: "Musterfonds \(id)", direction: .buy, quantity: 2.5,
             priceCents: 40013, currency: "EUR", valueCents: 100_031, feesCents: 150, taxesCents: 0,
@@ -52,6 +52,11 @@ final class DepotDraftsCardTests: XCTestCase {
         XCTAssertEqual(AppModel.importSummary([.draft, .draft]), String(localized: "\(2) neue Vorschläge"))
         let all = AppModel.importSummary([.draft, .otherDepot, .noDraft, .alreadyStored])
         XCTAssertEqual(all.components(separatedBy: " · ").count, 4, all)
+    }
+
+    func testEveryActivityOfADocumentHasItsRow() throws {
+        let shown = try DrawnContent(card([draft(1, document: 7), draft(2, document: 7)]))
+        for name in ["Musterfonds 1", "Musterfonds 2"] { XCTAssertTrue(shown.contains(name), "\(name) in \(shown.text)") }
     }
 
     func testALongListStartsShort() throws {
